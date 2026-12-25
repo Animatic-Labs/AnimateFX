@@ -105,7 +105,10 @@ test("standalone editor adds frames, changes backgrounds, exports both extension
         assert.equal(downloads.at(-1).name,"Тест"+ext);
         const result=await codec.importFile(downloads.at(-1).blob);
         assert.equal(result.metadata.format_version,"1.0");
-        assert.equal(result.metadata.editor.version,"1.0.2");
+        assert.equal(result.metadata.editor.version,$("afx-version").textContent);
+        assert.equal(result.metadata.format_version,codec.FORMAT_VERSION);
+        assert.equal($("cartoon-file").accept,codec.EXTENSIONS.join(","));
+        assert.deepEqual($("file-extension").children.map(option=>option.value),codec.EXTENSIONS);
         assert.equal(result.metadata.fps,15);
         assert.deepEqual(result.metadata.tags,["кот","мультик"]);
         assert.deepEqual(result.metadata.frame_backgrounds,["#000000","#ffffff"]);

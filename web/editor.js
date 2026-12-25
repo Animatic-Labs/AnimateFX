@@ -1,5 +1,12 @@
 // editor.js
 
+const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.0.2"});
+const afxVersion = document.getElementById("afx-version");
+if (afxVersion) {
+    afxVersion.textContent = AFX_EDITOR.version;
+    document.title = AFX_EDITOR.name + " " + AFX_EDITOR.version;
+}
+
 let drawCanvas = document.getElementById('draw-canvas');
 let drawCtx = drawCanvas.getContext('2d');
 let bgCanvas = document.getElementById('background-canvas');
@@ -1019,6 +1026,18 @@ const importBtn = document.getElementById('import-file');
 const fileStatus = document.getElementById('file-status');
 const workspace = document.querySelector('.editor-left');
 const field = id => document.getElementById(id);
+if (fileInput) {
+    fileInput.accept = PpaaaaaFormat.EXTENSIONS.join(",");
+    const picker = field("file-extension");
+    if (picker) {
+        picker.textContent = "";
+        for (const extension of PpaaaaaFormat.EXTENSIONS) {
+            const option = document.createElement("option");
+            option.value = option.textContent = extension;
+            picker.appendChild(option);
+        }
+    }
+}
 let originalTags = [];
 function readTags() {
     const value=field('modal-tags').value;
@@ -1080,7 +1099,7 @@ fileInput?.addEventListener('change',async()=>{
     if(hasDrawing && !confirm('Заменить текущий мульт? Нарисованные кадры будут удалены.')) return;
     busy(true,'Проверка файла…');
     try {
-        const {metadata:m,frames:blobs}=await PpaaaaaFormat.importFile(file);
+        const {metadata:m,frames:blobs}=await PpaaaaaFormat.importFile(file, AFX_EDITOR.version);
         const next=[];
         for(const blob of blobs) next.push(await PpaaaaaFormat.toDataURL(blob));
         await drafts.beforeImport();
@@ -1100,10 +1119,10 @@ exportBtn?.addEventListener('click',async()=>{
     try {
         const m=metadata();
         const extension=field("file-extension").value;
-        PpaaaaaFormat.validateMetadata({...m, format_version:PpaaaaaFormat.FORMAT,
-            editor:{name:'Animate FX',version:PpaaaaaFormat.VERSION},frame_count:frames.length});
+        PpaaaaaFormat.validateMetadata({...m, format_version:PpaaaaaFormat.FORMAT_VERSION,
+            editor: AFX_EDITOR, frame_count: frames.length}, AFX_EDITOR.version);
         const blobs=await normalizedFrames(m.width,m.height);
-        const archive=await PpaaaaaFormat.exportFile(m,blobs);
+        const archive=await PpaaaaaFormat.exportFile(m, blobs, AFX_EDITOR);
         PpaaaaaFormat.download(archive,m.title,extension);
         saveModal.hide();
         if(!editorForm) formChanged=false;
