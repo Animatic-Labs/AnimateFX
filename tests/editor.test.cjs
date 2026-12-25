@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const codec = require("../web/ppaaaaa.js");
 const source = fs.readFileSync(path.join(__dirname,"../web/drafts.js"),"utf8") + "\n" + fs.readFileSync(path.join(__dirname,"../web/editor.js"),"utf8");
-const standalone = fs.readFileSync(path.join(__dirname,"../web/index.html"),"utf8");
+const standalone = fs.readFileSync(path.join(__dirname,"../web/template.js"),"utf8");
 const imageData = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const png = codec.fromDataURL(imageData);
 
@@ -38,6 +38,7 @@ function element() {
 async function setup({published=false,guest=false}={}) {
     const els = new Map([...standalone.matchAll(/\bid="([^"]+)"/g)].map(([,id])=>[id,element()]));
     const $ = id=>els.get(id);
+    els.set("frame-backgrounds-data",element());
     $("frame-backgrounds-data").textContent='["#000000"]';
     $("file-extension").value=".ppaaaaa";
     if(published) for(const id of ["editor-form","confirm-save","frame-backgrounds-input","title-input","fps-input","tags-input","description-input","frames-input"])
@@ -65,7 +66,7 @@ async function setup({published=false,guest=false}={}) {
         return {redirect_url:"/cartoon/1/", verified_frames:requests.length-1};
     };
     const context=vm.createContext({
-        document,window,Image,Blob,atob,setTimeout,crypto:require("node:crypto").webcrypto,
+        document,window,Image,Blob,atob,setTimeout,AbortController,crypto:require("node:crypto").webcrypto,
         location:Object.assign(window.location,{assign(url){this.href=url;}}),
         bootstrap:{Modal:class{show(){modalOpen=true;}hide(){modalOpen=false;}}},
         alert:msg=>alerts.push(msg),confirm:()=>{confirmations++;return answer;},
@@ -76,11 +77,16 @@ async function setup({published=false,guest=false}={}) {
             download:(blob,title,ext)=>downloads.push({blob,name:codec.downloadName(title,ext)})
         }
     });
-    vm.runInContext(source,context);
+    context.AnimateFXTemplate = true;
+    vm.runInContext(source + '\nconst legacy=createAnimateEditor(document,null,{limits:{maxFrames:5000,maxFps:30}}); legacy.started.then(()=>legacy.connect());',context);
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(workspace.inert,false,"editor initialized");
     const open=async file=>{$("cartoon-file").files=[file];await $("cartoon-file").fire("change");};
-    const state=()=>JSON.parse(vm.runInContext("JSON.stringify({frames,frameBgs,currentFrameIndex})",context));
+    const state=()=>{
+        const {images,meta,index}=vm.runInContext("legacy.snapshot()",context);
+        return JSON.parse(JSON.stringify({frames:images,frameBgs:meta.frame_backgrounds,currentFrameIndex:index}));
+    };
+    context.publishFrames=vm.runInContext("legacy.publishFrames",context);
     return {context,$,window,open,state,alerts,downloads,requests,setConfirm:v=>{answer=v;},
         confirmations:()=>confirmations,modalOpen:()=>modalOpen};
 }

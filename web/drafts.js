@@ -1,8 +1,8 @@
-function createDrafts() {
-    "use strict";
+"use strict";
+function createDrafts({field, context, snapshot, restoreState, busy, blocked, dirty, stopDrawing, drawing, limits}) {
     const status = field("draft-status");
     const picker = field("draft-picker");
-    const {owner, project} = status.dataset;
+    const {owner, project} = context ?? status.dataset;
     const scope = owner + "/" + project;
     const unique = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
     let id = unique(), version = null, previous, db, finished = false;
@@ -36,10 +36,6 @@ function createDrafts() {
         status.textContent = "Не удалось сохранить в браузере. Не закрывайте вкладку до сохранения на сайте.";
     }
 
-    function snapshot() {
-        return {images: frames.slice(), meta: metadata(), index: currentFrameIndex};
-    }
-
     function same(a, b) {
         return a && a.images.length === b.images.length &&
             a.images.every((src, i) => src === b.images[i]) &&
@@ -48,10 +44,9 @@ function createDrafts() {
 
     let pending = Promise.resolve();
     function checkpoint(force = false) {
-        if (!initialized || finished || (!force && (fileBusy || saving))) return;
+        if (finished || (!force && (blocked() || !dirty()))) return;
         const next = snapshot();
         if (!force && same(previous, next)) return;
-        formChanged = true;
         if (!db) return;
         const revision = unique();
         const expected = version;
@@ -106,6 +101,7 @@ function createDrafts() {
     }
 
     async function restore(item) {
+        const {signal} = session;
         busy(true);
         try {
             const tx = db.transaction(stores);
@@ -114,34 +110,22 @@ function createDrafts() {
                 read(tx.objectStore("data").getAll(frameRange(item.id)))
             ]);
             const {meta, index, count} = current;
-            if (count !== images.length) throw new Error();
+            if (current.scope !== scope || count !== images.length || !Number.isInteger(index) ||
+                index < 0 || index >= count || count > limits().maxFrames ||
+                meta.fps > limits().maxFps) throw new Error();
             if (!images.length || images.length > 5000 ||
                 !images.every(src => typeof src === "string" && src.startsWith("data:image/png;base64,")) ||
                 !Number.isInteger(meta.width) || !Number.isInteger(meta.height) ||
                 meta.width < 1 || meta.width > 3000 || meta.height < 1 || meta.height > 2000 ||
                 meta.frame_backgrounds.length !== images.length) throw new Error();
-            await loadImage(images[index]);
-            resizeCanvases(meta.width, meta.height);
-            frames = images;
-            frameBgs = meta.frame_backgrounds;
-            currentFrameIndex = index;
-            history = [];
-            undoStack = [];
-            copiedFrame = null;
-            thumbCache.clear();
-            setMetadata(meta);
-            await loadCurrentFrame();
-            await drawOnionSkin();
-            updateFramesUI();
-            pushState();
+            await restoreState(images, meta, index, signal);
             id = item.id;
             version = current.version;
             previous = snapshot();
-            formChanged = true;
             status.textContent = "Черновик восстановлен";
             picker.close();
         } catch {
-            alert("Не удалось открыть черновик. Он остался в браузере.");
+            if (!signal.aborted) alert("Не удалось открыть черновик. Он остался в браузере.");
         } finally {
             busy(false);
         }
@@ -155,12 +139,12 @@ function createDrafts() {
             open.className = "btn btn-primary me-2";
             open.textContent = (item.meta.title || "Без названия") + " · кадров " + item.count +
                 " · " + new Date(item.time).toLocaleString();
-            open.onclick = () => { if (!fileBusy) restore(item); };
+            open.onclick = () => { if (!blocked()) restore(item); };
             const discard = document.createElement("button");
             discard.className = "btn btn-outline-danger";
             discard.textContent = "Удалить";
             discard.onclick = async () => {
-                if (fileBusy || !confirm("Удалить этот черновик из браузера?")) return;
+                if (blocked() || !confirm("Удалить этот черновик из браузера?")) return;
                 try {
                     await remove(item);
                     row.remove();
@@ -173,48 +157,86 @@ function createDrafts() {
         if (items.length) picker.showModal();
     }
 
-    async function start() {
-        previous = snapshot();
-        try {
-            db = await openDatabase();
-            const list = db.transaction("list").objectStore("list");
-            const items = await read(list.index("scope").getAll(scope));
-            if (!saving && !version && same(previous, snapshot())) offer(items);
-        } catch { localError(); }
+    let session, timer, offered = false;
+    function flush() {
+        stopDrawing();
+        if (dirty()) checkpoint(true);
     }
 
-    start();
-    // Includes undo, paste and asynchronous imports without serializing PNGs on each stroke.
-    setInterval(() => { if (previous && !drawing) checkpoint(); }, 500);
-    function flush() {
-        if (drawing) stopDrawing();
-        if (previous) checkpoint();
+    async function connect() {
+        if (session && !session.signal.aborted) return;
+        session = new AbortController();
+        const {signal} = session;
+        const listener = {signal};
+        window.addEventListener("mouseup", stopDrawing, listener);
+        window.addEventListener("blur", flush, listener);
+        window.addEventListener("pagehide", event => {
+            flush();
+            if (event.persisted) {
+                clearInterval(timer);
+                db?.close();
+                db = null;
+            }
+        }, listener);
+        window.addEventListener("pageshow", event => {
+            if (event.persisted) {
+                session.abort();
+                connect();
+            }
+        }, listener);
+        window.addEventListener("beforeunload", flush, {signal, capture:true});
+        document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); }, listener);
+        timer = setInterval(() => { if (!drawing()) checkpoint(); }, 500);
+        try {
+            const handle = await openDatabase();
+            if (signal.aborted) { handle.close(); return; }
+            db = handle;
+            db.onversionchange = () => handle.close();
+            const list = db.transaction("list").objectStore("list");
+            const items = await read(list.index("scope").getAll(scope));
+            if (signal.aborted) return;
+            if (dirty()) checkpoint();
+            else if (!offered && !version && !finished && !picker.open && !blocked()) {
+                field("draft-list").replaceChildren();
+                offer(items);
+            }
+            offered = true;
+        } catch { if (!signal.aborted) localError(); }
     }
-    window.addEventListener("mouseup", () => { if (drawing) stopDrawing(); });
-    window.addEventListener("blur", flush);
-    window.addEventListener("pageshow", event => {
-        if (event.persisted && finished) location.reload();
-    });
-    window.addEventListener("pagehide", flush);
-    window.addEventListener("beforeunload", flush, true);
-    document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
+
+    function disconnect() {
+        flush();
+        session?.abort();
+        clearInterval(timer);
+        db?.close();
+        db = null;
+        if (picker.open) picker.close();
+    }
 
     async function published() {
         finished = true;
         await pending;
-        if (db && version) {
+        if (finished && db && version) {
             try { await remove({id, version}); }
             catch { status.textContent = "Не удалось удалить локальную копию"; }
         }
     }
 
-    async function beforeImport() {
-        if (formChanged || !same(previous, snapshot())) checkpoint(true);
+    async function beforeImport(signal) {
+        if (dirty()) checkpoint(true);
         await pending;
+        signal?.throwIfAborted();
         id = unique();
         version = null;
         previous = null;
+        finished = false;
     }
 
-    return {checkpoint, snapshot, same, published, beforeImport};
+    function resume() {
+        if (!finished) return;
+        finished = false;
+        id = unique();
+        version = previous = null;
+    }
+    return {checkpoint, snapshot, same, published, beforeImport, connect, disconnect, resume};
 }

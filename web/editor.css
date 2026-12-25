@@ -232,9 +232,8 @@ canvas {
 .size-btn[data-size="85"] .brush-dot { width: 22px; height: 22px; }
 
 /* === Fullscreen mode === */
-body.editor-fullscreen nav.navbar { display: none !important; }
-body.editor-fullscreen .col { display: none !important; }
-body.editor-fullscreen .col-auto {
+:host(:fullscreen) .col { display: none !important; }
+:host(:fullscreen) .col-auto {
     position: fixed;
     inset: 0;
     z-index: 1040;
@@ -244,14 +243,14 @@ body.editor-fullscreen .col-auto {
     padding: 10px;
     box-sizing: border-box;
 }
-body.editor-fullscreen .editor-left {
+:host(:fullscreen) .editor-left {
     width: 100% !important;
     height: 100%;
     display: flex;
     flex-direction: column;
     margin: 0;
 }
-body.editor-fullscreen .canvas-container {
+:host(:fullscreen) .canvas-container {
     flex: 1;
     width: 100%;
     display: flex;
@@ -260,21 +259,48 @@ body.editor-fullscreen .canvas-container {
     overflow: hidden;
     min-height: 0;
 }
-body.editor-fullscreen .canvas-wrapper {
+:host(:fullscreen) .canvas-wrapper {
     height: 100%;
 }
-body.editor-fullscreen canvas {
+:host(:fullscreen) canvas {
     height: 100%;
     width: auto;
     max-width: calc(100vw - 20px);
     max-height: none;
 }
-body.editor-fullscreen .toolbar {
+:host(:fullscreen) .toolbar {
     max-width: 100%;
     width: 100%;
     margin-top: 8px;
 }
-body.editor-fullscreen .frames-strip {
+:host(:fullscreen) .frames-strip {
     max-width: 100%;
     width: 100%;
 }
+:host {display:block; min-width:0;}
+:host([hidden]) {display:none;}
+.afx {
+    --hw-poison:var(--afx-accent-color, #0d6efd);
+    --hw-pumpkin:var(--afx-accent-color, #0d6efd);
+    --accent-rgb:13,110,253;
+    font:normal 1rem/1.5 system-ui,sans-serif;
+    background:var(--bs-body-bg);
+    color:var(--bs-body-color);
+    text-align:start;
+}
+.afx .toolbar {background:var(--afx-toolbar-background, var(--bs-body-bg, #fff));}
+.afx .editor-left, .afx .canvas-container, .afx .canvas-wrapper {max-width:100%;}
+.afx .col-auto {min-width:0;}
+.afx .frames-strip {max-width:min(700px, 100%);}
+.afx #palette {flex-wrap:wrap;}
+.afx #saveModal {width:min(500px,95vw);padding:0;border:0;border-radius:8px;}
+.afx #saveModal .modal-dialog {margin:0;pointer-events:auto;}
+.afx #saveModal .modal-content {border:0;}
+.afx #saveModal .modal-header, .afx #saveModal .modal-body, .afx #saveModal .modal-footer {padding:1rem;}
+.afx #saveModal .modal-footer {gap:.5rem;}
+.afx #saveModal .btn-close {margin:0;}
+.afx .tool-btn svg {flex:none;}
+.afx dialog::backdrop {background:#0009;}
+.afx dialog {max-height:90vh;overflow:auto;}
+:host(:fullscreen) .afx {height:100%;}
+:host(:fullscreen) header {display:none;}

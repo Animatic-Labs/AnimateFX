@@ -1,15 +1,18 @@
-// editor.js
-
+"use strict";
 const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.0.2"});
-const afxVersion = document.getElementById("afx-version");
+
+// One closure per component. The Django page uses the same engine until stage 8.
+function createAnimateEditor(root, host, config, emit = () => {}) {
+const field = id => root.getElementById(id);
+const afxVersion = field("afx-version");
 if (afxVersion) {
     afxVersion.textContent = AFX_EDITOR.version;
-    document.title = AFX_EDITOR.name + " " + AFX_EDITOR.version;
+    if (!host) document.title = AFX_EDITOR.name + " " + AFX_EDITOR.version;
 }
 
-let drawCanvas = document.getElementById('draw-canvas');
+let drawCanvas = field('draw-canvas');
 let drawCtx = drawCanvas.getContext('2d');
-let bgCanvas = document.getElementById('background-canvas');
+let bgCanvas = field('background-canvas');
 let bgCtx = bgCanvas.getContext('2d');
 
 let drawing = false;
@@ -29,21 +32,30 @@ let fileBusy = false;
 let initialized = false;
 
 // Элементы управления
-const addFrameBtn = document.getElementById('add-frame');
-const deleteFrameBtn = document.getElementById('delete-frame');
-const previewBtn = document.getElementById('preview-btn');
-const saveBtn = document.getElementById('save-btn');
-const pencilTool = document.getElementById('pencil-tool');
-const eraserTool = document.getElementById('eraser-tool');
-const sizeBtns = document.querySelectorAll('.size-btn');
-const colorBtns = document.querySelectorAll('.color-btn');
-const framesStrip = document.getElementById('frames-strip');
-const saveModal = new bootstrap.Modal(document.getElementById('saveModal'));
-const confirmSave = document.getElementById('confirm-save');
-const modalTitleInput = document.getElementById('modal-title');
-const frameBackgroundsInput = document.getElementById('frame-backgrounds-input');
-const bgToggleBtn = document.getElementById('bg-toggle');
-const inkBtn = document.querySelector('.color-btn.ink-color');
+const addFrameBtn = field('add-frame');
+const deleteFrameBtn = field('delete-frame');
+const previewBtn = field('preview-btn');
+const saveBtn = field('save-btn');
+const pencilTool = field('pencil-tool');
+const eraserTool = field('eraser-tool');
+const sizeBtns = root.querySelectorAll('.size-btn');
+let colorBtns = root.querySelectorAll('.color-btn');
+const framesStrip = field('frames-strip');
+const dialog = field("saveModal");
+const saveModal = host ? {
+    show() { dialog.showModal(); },
+    hide() { dialog.close(); }
+} : new bootstrap.Modal(dialog);
+if (host) {
+    for (const close of dialog.querySelectorAll("[data-close]"))
+        close.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => saveBtn.focus());
+}
+const confirmSave = field('confirm-save');
+const modalTitleInput = field('modal-title');
+const frameBackgroundsInput = field('frame-backgrounds-input');
+const bgToggleBtn = field('bg-toggle');
+const inkBtn = root.querySelector('.color-btn.ink-color');
 
 // Фон каждого кадра (#000000 / #ffffff), параллельно frames. Кадры
 // прозрачные - фон только подкладывается под них (холст, миниатюры, а на
@@ -75,7 +87,7 @@ function selectColor(color) {
 function readFrameBackgrounds(count, fallback) {
     let seed = [];
     try {
-        seed = JSON.parse(document.getElementById('frame-backgrounds-data').textContent);
+        seed = JSON.parse(field('frame-backgrounds-data').textContent);
     } catch (e) { /* страница ошибки сохранения - фонов нет */ }
     if (!Array.isArray(seed)) seed = [];
     const result = [];
@@ -92,10 +104,11 @@ function applyBackground() {
     const bg = currentBg();
     const ink = contrastColor(bg);
     const oldInk = inkBtn.dataset.color;
-    document.documentElement.style.setProperty('--canvas-bg', bg);
+    (host ? workspace : document.documentElement).style.setProperty('--canvas-bg', bg);
     inkBtn.dataset.color = ink;
     inkBtn.style.background = ink;
     inkBtn.title = ink === WHITE ? 'Белый' : 'Чёрный';
+    if (host) inkBtn.setAttribute("aria-label", inkBtn.title);
     selectColor(currentColor === oldInk || currentColor === bg ? ink : currentColor);
 }
 
@@ -149,20 +162,22 @@ thumbCanvas.width = THUMB_W;
 thumbCanvas.height = THUMB_H;
 const thumbCtx = thumbCanvas.getContext('2d');
 let thumbQueue = Promise.resolve();
+let thumbGeneration = 0;
 
 // Миниатюры делаются по одной, в очереди: распаковывать сотни
 // полноразмерных кадров разом - тот же удар по памяти.
 function thumbnailFor(frame) {
     if (thumbCache.has(frame)) return Promise.resolve(thumbCache.get(frame));
+    const generation = thumbGeneration;
     thumbQueue = thumbQueue.then(async () => {
-        if (thumbCache.has(frame)) return;
+        if (generation !== thumbGeneration || thumbCache.has(frame)) return;
         const img = new Image();
         await new Promise(resolve => {
             img.onload = resolve;
             img.onerror = resolve;  // битый кадр не должен вешать очередь
             img.src = frame;
         });
-        if (!img.naturalWidth) return;
+        if (generation !== thumbGeneration || !img.naturalWidth) return;
         thumbCtx.clearRect(0, 0, THUMB_W, THUMB_H);
         thumbCtx.drawImage(img, 0, 0, THUMB_W, THUMB_H);
         thumbCache.set(frame, thumbCanvas.toDataURL());
@@ -202,7 +217,7 @@ function updateCurrentThumbnail() {
         thumbCtx.drawImage(drawCanvas, 0, 0, THUMB_W, THUMB_H);
         thumbCache.set(src, thumbCanvas.toDataURL());
     }
-    const thumb = document.querySelector(`.frame-thumb[data-index="${currentFrameIndex}"]`);
+    const thumb = root.querySelector(`.frame-thumb[data-index="${currentFrameIndex}"]`);
     if (thumb) {
         setThumb(thumb, frames[currentFrameIndex]);
         thumb.style.background = currentBg();
@@ -295,11 +310,10 @@ function adjustHistoryAfterDelete(deleteIdx) {
 
 // ========== Работа с фоновыми слоями (луковая шелуха) ==========
 
-// Шелуха подкрашивается в зелёный: штрихи прошлых кадров смешиваются с
-// ONION_TINT (ONION_TINT_STRENGTH - доля зелёного). Так шелуху легко
+// Штрихи прошлых кадров смешиваются с заданным цветом просвета. Так шелуху легко
 // отличить от текущего кадра, и она видна даже там, где чернила совпадают
 // с фоном кадра (чёрное на чёрном, белое на белом).
-const ONION_TINT = document.documentElement.dataset.siteTheme === 'scary' ? '#7fff00' : '#81d9ff';
+const DEFAULT_TINT = "#81d9ff";
 const ONION_TINT_STRENGTH = 0.6;
 let onionCanvas = null;
 
@@ -314,17 +328,20 @@ function tintedOnionFrame(img) {
     ctx.globalAlpha = 1.0;
     ctx.clearRect(0, 0, onionCanvas.width, onionCanvas.height);
     ctx.drawImage(img, 0, 0, onionCanvas.width, onionCanvas.height);
-    // source-atop: зелёный ложится только на уже нарисованные штрихи
+    // source-atop окрашивает только уже нарисованные штрихи
     ctx.globalCompositeOperation = 'source-atop';
     ctx.globalAlpha = ONION_TINT_STRENGTH;
-    ctx.fillStyle = ONION_TINT;
+    ctx.fillStyle = config.onionTint ?? DEFAULT_TINT;
     ctx.fillRect(0, 0, onionCanvas.width, onionCanvas.height);
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1.0;
     return onionCanvas;
 }
 
+let onionGeneration = 0;
 async function drawOnionSkin() {
+    const generation = ++onionGeneration;
+    bgCtx.globalAlpha = 1;
     // вызывается после любой смены текущего кадра - заодно показываем его фон
     applyBackground();
     bgCtx.clearRect(0, 0, bgCanvas.width, bgCanvas.height);
@@ -336,6 +353,7 @@ async function drawOnionSkin() {
         const idx = history[i];
         if (idx < 0 || idx >= frames.length) continue;
         const img = await loadImage(frames[idx]);
+        if (generation !== onionGeneration) return;
         if (i === 0) bgCtx.globalAlpha = 0.5;      // слой 0 (50%)
         else if (i === 1) bgCtx.globalAlpha = 0.25; // слой -1 (25%)
         else if (i === 2) bgCtx.globalAlpha = 0.125; // слой -2 (12.5%)
@@ -364,7 +382,7 @@ async function initFrames() {
     history = [];
     // кисть по умолчанию - чернила первого кадра (в шаблоне уже выбраны)
     currentColor = inkBtn.dataset.color;
-    if (typeof framesData !== 'undefined' && framesData.length > 0) {
+    if (!host && typeof framesData !== 'undefined' && framesData.length > 0) {
         frames = framesData.slice();
         const first=await loadImage(frames[0]);
         if(first.naturalWidth!==drawCanvas.width || first.naturalHeight!==drawCanvas.height) {
@@ -391,7 +409,6 @@ async function initFrames() {
         await drawOnionSkin();  // пока нет предыдущих, просто фон
         updateFramesUI();
     }
-    pushState();
     updateSizeButtons();
     updateToolUI()
 }
@@ -400,14 +417,16 @@ async function initFrames() {
 
 function getCanvasCoords(e) {
     const rect = drawCanvas.getBoundingClientRect();
-    const scaleX = drawCanvas.width / rect.width;
-    const scaleY = drawCanvas.height / rect.height;
-    const mouseX = (e.clientX - rect.left) * scaleX;
-    const mouseY = (e.clientY - rect.top) * scaleY;
+    const left = drawCanvas.clientLeft || 0, top = drawCanvas.clientTop || 0;
+    const scaleX = drawCanvas.width / (rect.width - 2 * left);
+    const scaleY = drawCanvas.height / (rect.height - 2 * top);
+    const mouseX = (e.clientX - rect.left - left) * scaleX;
+    const mouseY = (e.clientY - rect.top - top) * scaleY;
     return { x: mouseX, y: mouseY };
 }
 
 function startDrawing(e) {
+    if (host) drawCanvas.focus({preventScroll:true});
     if (fileBusy || !initialized || saving || playing) return;
     drawing = true;
     pushState()
@@ -470,8 +489,8 @@ drawCanvas.addEventListener('mouseout', () => {
 
 addFrameBtn.addEventListener('click', async (e) => {
     if (playing || fileBusy || saving || !initialized) return;
-    if (frames.length >= 5000) {
-        alert('Достигнут лимит кадров (5000). Нельзя добавить новый кадр.');
+    if (frames.length >= config.limits.maxFrames) {
+        alert('Достигнут лимит кадров. Нельзя добавить новый кадр.');
         return;
     }
     pushState()
@@ -554,10 +573,14 @@ previewBtn.addEventListener('click', () => {
 });
 
 function startPreview() {
-    if (frames.length < 1 || fileBusy) return;
-    fps = Number(document.getElementById('modal-fps').value) || 10;
+    if (frames.length < 1 || fileBusy || playing) return;
+    fps = Math.min(config.limits.maxFps, Math.max(1, Number(field('modal-fps').value) || 10));
     playing = true;
-    previewBtn.innerHTML = '<i class="bi bi-pause-fill"></i>';
+    if (host) {
+        previewBtn.querySelector("path").setAttribute("d","M8 4V20M16 4V20");
+        previewBtn.setAttribute("aria-label","Пауза");
+        previewBtn.setAttribute("aria-pressed","true");
+    } else previewBtn.innerHTML = '<i class="bi bi-pause-fill"></i>';
     previewBtn.title = 'Пауза';
     const generation=++previewGeneration;
     let pending=false;
@@ -577,7 +600,11 @@ function startPreview() {
 function stopPreview() {
     playing = false;
     previewGeneration++;
-    previewBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
+    if (host) {
+        previewBtn.querySelector("path").setAttribute("d","M6 3L21 12L6 21Z");
+        previewBtn.setAttribute("aria-label","Предпросмотр");
+        previewBtn.setAttribute("aria-pressed","false");
+    } else previewBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
     previewBtn.title = 'Предпросмотр';
     clearInterval(playInterval);
     playInterval = null;
@@ -626,7 +653,7 @@ colorBtns.forEach(btn => {
 // меняются; чернила кадра перекрашиваются вместе с фоном (чёрное на белом
 // становится белым на чёрном).
 bgToggleBtn.addEventListener('click', async () => {
-    if (playing) return;
+    if (playing || fileBusy) return;
     pushState();
     const oldBg = currentBg();
     recolorInk(contrastColor(oldBg), oldBg);
@@ -653,10 +680,16 @@ saveBtn.addEventListener('click', async () => {
 
 confirmSave?.addEventListener('click', () => {
     if (fileBusy || !initialized) return;
-    let title = document.getElementById('modal-title').value.trim();
-    let fps = document.getElementById('modal-fps').value;
+    if (host) {
+        saveError.classList.add("d-none");
+        return api.publish().then(() => saveModal.hide()).catch(error => {
+            if (error.name !== "AbortError") failSave("Не удалось опубликовать мульт. Проверьте данные и соединение.");
+        });
+    }
+    let title = field('modal-title').value.trim();
+    let fps = field('modal-fps').value;
     let tags = readTags();
-    let description = document.getElementById('modal-description').value.trim();
+    let description = field('modal-description').value.trim();
     let fpsNum = Number(fps);
 
     if (!title) {
@@ -669,10 +702,10 @@ confirmSave?.addEventListener('click', () => {
         alert('FPS должен быть целым числом от 1 до 30');
         return;
     }
-    document.getElementById('title-input').value = title;
-    document.getElementById('fps-input').value = fps;
-    document.getElementById('tags-input').value = JSON.stringify(tags);
-    document.getElementById('description-input').value = description;
+    field('title-input').value = title;
+    field('fps-input').value = fps;
+    field('tags-input').value = JSON.stringify(tags);
+    field('description-input').value = description;
     frameBackgroundsInput.value = JSON.stringify(frameBgs);
     return sendCartoon();
 });
@@ -682,8 +715,8 @@ confirmSave?.addEventListener('click', () => {
 // кадров, лимит частоты, таймаут хостинга, обрыв связи) нарисованное
 // остаётся в редакторе, а в окне сохранения - понятное сообщение.
 // Оболочка сайта предоставляет window.publishCartoon и сообщает прогресс загрузки.
-const saveProgress = document.getElementById('save-progress');
-const saveError = document.getElementById('save-error');
+const saveProgress = field('save-progress');
+const saveError = field('save-error');
 let saving = false;
 
 function setSaveProgress(text) {
@@ -791,7 +824,7 @@ const MAX_UNDO = 20; // ограничим глубину
 
 function pushState() {
     // Сохраняем копии frames и их фонов (массивы строк)
-    const state = { frames: frames.slice(), bgs: frameBgs.slice() };
+    const state = { frames: frames.slice(), bgs: frameBgs.slice(), index:currentFrameIndex };
     undoStack.push(state);
     if (undoStack.length > MAX_UNDO) {
         undoStack.shift();
@@ -800,38 +833,21 @@ function pushState() {
 
 // ========== Полноэкранный режим ==========
 
-let isFullscreen = false;
-
-function enterFullscreen() {
-    isFullscreen = true;
-    document.body.classList.add('editor-fullscreen');
-    if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(() => {});
+async function toggleFullscreen() {
+    try {
+        if ((host && document.fullscreenElement === host) || (!host && document.fullscreenElement))
+            await document.exitFullscreen();
+        else await (host || document.documentElement).requestFullscreen();
+    } catch {
+        if (fileStatus) fileStatus.textContent = "Полноэкранный режим недоступен";
+        emit("error", {code:"FULLSCREEN_FAILED", operation:"fullscreen"});
     }
 }
 
-function exitFullscreen() {
-    isFullscreen = false;
-    document.body.classList.remove('editor-fullscreen');
-    if (document.fullscreenElement) {
-        document.exitFullscreen().catch(() => {});
-    }
-}
-
-function toggleFullscreen() {
-    if (isFullscreen) exitFullscreen(); else enterFullscreen();
-}
-
-document.addEventListener('fullscreenchange', () => {
-    if (!document.fullscreenElement && isFullscreen) {
-        isFullscreen = false;
-        document.body.classList.remove('editor-fullscreen');
-    }
-});
-
-document.addEventListener('keydown', (e) => {
-    if (fileBusy || !initialized || saving || playing) return;
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+root.addEventListener("keydown", (e) => {
+    if (fileBusy || !initialized || saving || playing || drawing) return;
+    if (e.composedPath().some(node => node.isContentEditable ||
+        ["INPUT","TEXTAREA","SELECT","DIALOG"].includes(node.tagName))) return;
 
     // Клавиша F (полноэкранный режим)
     if (e.code === 'KeyF' && !e.ctrlKey && !e.metaKey) {
@@ -892,6 +908,8 @@ function undo() {
     if (undoStack.length === 0) return;
     const state = undoStack.pop(); // восстанавливаем предыдущее состояние
     markChanged();
+    currentFrameIndex = state.index;
+    history = [];
     frames = state.frames.slice();
     frameBgs = state.bgs.slice();
     if (currentFrameIndex >= frames.length) currentFrameIndex = frames.length - 1;
@@ -920,11 +938,6 @@ function pasteFrame() {
         return;
     }
     if (currentFrameIndex < 0 || currentFrameIndex >= frames.length) return;
-    if (frames.length >= 5000) {
-        alert('Достигнут лимит кадров (5000). Нельзя вставить кадр.');
-        return;
-    }
-
     // Сохраняем состояние для отмены
     pushState();
 
@@ -970,7 +983,7 @@ function changeBrushSize(direction) {
 
 // ========== Добавление предпросмотра размера кисти в виде круга под курсором ==========
 
-let cursorCanvas = document.getElementById('cursor-canvas');
+let cursorCanvas = field('cursor-canvas');
 let cursorCtx = cursorCanvas.getContext('2d');
 let lastMouseCoords = null; // последние координаты мыши для восстановления курсора
 
@@ -1000,32 +1013,38 @@ function drawCursor(x, y) {
 // Предупреждение при уходе со страницы
 let formChanged = false;
 
+let revision = 0;
 function markChanged() {
     formChanged = true;
+    revision++;
+    drafts?.resume();
+    if (host) queueMicrotask(() => emit("change", {
+        dirty:formChanged, frameCount:frames.length, currentFrame:currentFrameIndex
+    }));
 }
 
-const editorForm = document.getElementById("editor-form");
+const editorForm = field("editor-form");
 let drafts;
 for (const id of ["modal-title", "modal-description", "modal-fps", "modal-tags"]) {
-    document.getElementById(id).addEventListener("input", markChanged);
+    field(id).addEventListener("input", markChanged);
 }
 
 // Предупреждение перед уходом
-window.addEventListener('beforeunload', (e) => {
+function warn(e) {
     if (formChanged) {
         e.preventDefault();
         e.returnValue = 'Вы уверены, что хотите выйти? Весь текущий прогресс будет удалён.';
         return e.returnValue;
     }
-});
+}
 
 // ========== Локальный формат ==========
-const fileInput = document.getElementById('cartoon-file');
-const exportBtn = document.getElementById('export-file');
-const importBtn = document.getElementById('import-file');
-const fileStatus = document.getElementById('file-status');
-const workspace = document.querySelector('.editor-left');
-const field = id => document.getElementById(id);
+const fileInput = field('cartoon-file');
+const exportBtn = field('export-file');
+const importBtn = field('import-file');
+const fileStatus = field('file-status');
+const workspace = root.querySelector('.editor-left');
+
 if (fileInput) {
     fileInput.accept = PpaaaaaFormat.EXTENSIONS.join(",");
     const picker = field("file-extension");
@@ -1069,13 +1088,13 @@ function resizeCanvases(width,height) {
     }
     onionCanvas=null;
 }
-async function normalizedFrames(width,height) {
+async function normalizedFrames(width,height, images = frames) {
     const canvas = document.createElement('canvas');
     canvas.width=width; canvas.height=height;
     const ctx=canvas.getContext('2d');
     const blobs=[];
     let size=0;
-    for (const src of frames) {
+    for (const src of images) {
         const img=await loadImage(src);
         let blob;
         if (img.naturalWidth===width && img.naturalHeight===height) blob=PpaaaaaFormat.fromDataURL(src);
@@ -1093,6 +1112,10 @@ fileInput?.addEventListener('change',async()=>{
     const file=fileInput.files[0]; fileInput.value='';
     if(!file || fileBusy || saving || !initialized) return;
     if(playing) { stopPreview(); await loadCurrentFrame(); }
+    if (host) {
+        if (formChanged && !confirm("Заменить текущий мульт?")) return;
+        return api.importFile(file, {discardChanges:true}).catch(() => {});
+    }
     const pixels=drawCtx.getImageData(0,0,drawCanvas.width,drawCanvas.height).data;
     const hasDrawing=frames.length>1 || typeof framesData!=='undefined' ||
         pixels.some((v,i)=>i%4===3 && v!==0);
@@ -1115,6 +1138,16 @@ fileInput?.addEventListener('change',async()=>{
 });
 exportBtn?.addEventListener('click',async()=>{
     if(fileBusy || saving || !initialized) return;
+    if (host) {
+        try {
+            const extension = field("file-extension").value;
+            const title = metadata().title;
+            const archive = await api.exportFile();
+            PpaaaaaFormat.download(archive, title, extension);
+            saveModal.hide();
+        } catch { failSave("Проверьте название, FPS и размер мульта."); }
+        return;
+    }
     busy(true,'Сохранение файла…');
     try {
         const m=metadata();
@@ -1129,14 +1162,266 @@ exportBtn?.addEventListener('click',async()=>{
         busy(false,'Файл сохранён');
     }catch(error){busy(false,'Ошибка: '+error.message); failSave(error.message);}
 });
-// Метаданные сохраняются при повторном открытии диалога.
-setMetadata({title:typeof currentCartoonTitle==='undefined'?'':currentCartoonTitle,
-    fps:typeof currentCartoonFps==='undefined'?10:currentCartoonFps,
-    tags:typeof currentCartoonTags==='undefined'?[]:currentCartoonTags,
-    description:typeof currentCartoonDescription==='undefined'?'':currentCartoonDescription});
-workspace.inert=true;
-initFrames().then(() => {
+
+// Editable state stays private to this instance. Snapshots contain immutable PNG strings.
+let loadController, publication, connected = false, originals = [];
+const snapshot = () => ({images:frames.slice(), meta:metadata(), index:currentFrameIndex});
+const fault = code => Object.assign(new Error(code), {code});
+function report(operation, error, fallback) {
+    if (error?.name === "AbortError") return error;
+    const known = ["BUSY","FEATURE_DISABLED","UNSAVED_CHANGES","LIMIT_EXCEEDED",
+        "INVALID_SOURCE","FRAME_LOAD_FAILED","SOURCE_CHANGED","UNSUPPORTED_FORMAT"];
+    const code = known.includes(error?.code) ? error.code : fallback;
+    emit("error", {code, operation});
+    if (fileStatus) fileStatus.textContent = {
+        UNSUPPORTED_FORMAT:"Версия формата файла не поддерживается.",
+        LIMIT_EXCEEDED:"Превышено ограничение проекта.",
+        UNSAVED_CHANGES:"Сначала сохраните текущий мульт.",
+        SOURCE_CHANGED:"Исходный мульт изменился.",
+        INVALID_FILE:"Ошибка открытия файла.",
+        PUBLISH_FAILED:"Не удалось подтвердить публикацию."
+    }[code] || "Не удалось выполнить операцию.";
+    return fault(code);
+}
+
+function configure() {
+    if (!host) return;
+    const theme = config.appearance.theme;
+    root.querySelector(".afx").dataset.bsTheme = theme === "auto"
+        ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
+    const palette = field("palette");
+    palette.replaceChildren();
+    palette.hidden = !config.palette.length;
+    for (const color of config.palette) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "color-btn";
+        button.title = button.dataset.color = button.style.background = color;
+        button.setAttribute("aria-label", color);
+        button.addEventListener("click", () => selectColor(color));
+        palette.append(button);
+    }
+    colorBtns = root.querySelectorAll(".color-btn");
+    if (![...colorBtns].some(btn => btn.dataset.color === currentColor)) currentColor = inkBtn.dataset.color;
+    selectColor(currentColor);
+    importBtn.hidden = !config.features.importFile;
+    exportBtn.hidden = field("file-extension").hidden =
+        root.querySelector('label[for="file-extension"]').hidden = !config.features.exportFile;
+    confirmSave.hidden = !config.features.publish || !config.transport;
+    field("modal-fps").max = config.limits.maxFps;
+    if (initialized && !playing) drawOnionSkin();
+}
+
+async function restoreState(images, meta, index, signal) {
+    const first = await loadImage(images[index]);
+    signal.throwIfAborted();
+    if (first.naturalWidth !== meta.width || first.naturalHeight !== meta.height) throw fault("INVALID_SOURCE");
+    replaceState(images, meta, index, first);
+    markChanged();
+}
+
+function replaceState(images, meta, index, image) {
+    ++frameLoadGeneration;
+    ++thumbGeneration;
+    resizeCanvases(meta.width, meta.height);
+    frames = images;
+    frameBgs = meta.frame_backgrounds.slice();
+    currentFrameIndex = index;
+    history = [];
+    undoStack = [];
+    copiedFrame = lastMouseCoords = null;
+    thumbCache.clear();
+    setMetadata(meta);
+    drawCtx.drawImage(image, 0, 0, meta.width, meta.height);
+    drawOnionSkin();
+    updateFramesUI();
+}
+
+async function openProject(input, options, local) {
+    const operation = local ? "importFile" : "loadProject";
+    let controller;
+    try {
+        if (publication || (fileBusy && !loadController)) throw fault("BUSY");
+        if (local && !config.features.importFile) throw fault("FEATURE_DISABLED");
+        stopDrawing();
+        if (formChanged && !options?.discardChanges) throw fault("UNSAVED_CHANGES");
+        if (playing) stopPreview();
+        loadController?.abort();
+        controller = loadController = new AbortController();
+        const {signal} = controller;
+        busy(true, "Проверка мульта…");
+        dialog.inert = true;
+        const {meta, images} = await AnimateFXData.read(input, local, config.limits, signal);
+        const first = await loadImage(images[0]);
+        signal.throwIfAborted();
+        await drafts.beforeImport(signal);
+        signal.throwIfAborted();
+        replaceState(images, meta, 0, first);
+        originals = !local && input.editableOriginal === true ? images.slice() : [];
+        formChanged = false;
+        revision++;
+        busy(false, "Мульт открыт");
+        dialog.inert = false;
+        loadController = null;
+        if (local) emit("import", {frameCount:images.length});
+        emit("change", {dirty:false, frameCount:images.length, currentFrame:0});
+    } catch (error) {
+        if (controller?.signal.aborted) throw controller.signal.reason;
+        throw report(operation, error, local ? "INVALID_FILE" : "INVALID_SOURCE");
+    } finally {
+        if (controller && controller === loadController) {
+            loadController = null;
+            busy(false, fileStatus.textContent);
+            dialog.inert = false;
+        }
+    }
+}
+
+function checkedSnapshot(overrides = {}) {
+    if (fileBusy) throw fault("BUSY");
+    stopDrawing();
+    const sent = snapshot();
+    for (const key of ["title","description","tags"]) {
+        if (Object.hasOwn(overrides, key)) sent.meta[key] = structuredClone(overrides[key]);
+    }
+    if (sent.meta.fps > config.limits.maxFps || sent.images.length > config.limits.maxFrames)
+        throw fault("LIMIT_EXCEEDED");
+    PpaaaaaFormat.validateMetadata({...sent.meta, format_version:PpaaaaaFormat.FORMAT_VERSION,
+        editor:AFX_EDITOR, frame_count:sent.images.length}, AFX_EDITOR.version);
+    return sent;
+}
+
+async function exportFile(options) {
+    try {
+        if (!config.features.exportFile) throw fault("FEATURE_DISABLED");
+        const {meta,images} = checkedSnapshot(options?.metadata);
+        const blobs = await normalizedFrames(meta.width, meta.height, images);
+        const archive = await PpaaaaaFormat.exportFile(meta, blobs, AFX_EDITOR);
+        emit("export", {frameCount:images.length});
+        return archive;
+    } catch (error) { throw report("exportFile", error, "INVALID_FILE"); }
+}
+
+async function publish() {
+    let controller;
+    try {
+        if (publication) throw fault("BUSY");
+        if (!config.features.publish || !config.transport) throw fault("FEATURE_DISABLED");
+        const sent = checkedSnapshot();
+        const state = revision;
+        controller = publication = new AbortController();
+        const {signal} = controller;
+        confirmSave.disabled = true;
+        drafts.checkpoint(true);
+        const frameCount = sent.images.length;
+        emit("publish-start", {frameCount});
+        const plan = publicationPlan(sent.images, originals);
+        const result = await AnimateFXData.send(config.transport, sent.meta, plan, signal, detail => {
+            if (publication !== controller || signal.aborted) return;
+            setSaveProgress("PNG " + (detail.index + 1) + " / " + detail.total + " · " + detail.percent + "%");
+            emit("publish-progress", detail);
+        });
+        signal.throwIfAborted();
+        if (state === revision && drafts.same(sent, snapshot()) && !drawing) {
+            await drafts.published();
+            signal.throwIfAborted();
+            if (state === revision && !drawing) formChanged = false;
+        }
+        if (formChanged || drawing) {
+            stopDrawing();
+            drafts.resume();
+            drafts.checkpoint(true);
+        }
+        publication = null;
+        confirmSave.disabled = false;
+        saveProgress.classList.add("d-none");
+        emit("publish-complete", {...result, dirty:formChanged});
+        return result;
+    } catch (error) {
+        if (controller?.signal.aborted) throw controller.signal.reason;
+        throw report("publish", error, "PUBLISH_FAILED");
+    } finally {
+        if (controller && publication === controller) {
+            publication = null;
+            confirmSave.disabled = false;
+            saveProgress.classList.add("d-none");
+        }
+    }
+}
+
+function connect() {
+    if (connected) return;
+    connected = true;
+    if (host) updateFramesUI();
+    window.addEventListener("beforeunload", warn);
+    window.addEventListener("pagehide", api.stopPreview);
+    drafts.connect();
+}
+
+function disconnect() {
+    connected = false;
+    window.removeEventListener("beforeunload", warn);
+    window.removeEventListener("pagehide", api.stopPreview);
+    loadController?.abort();
+    publication?.abort();
+    if (playing) stopPreview();
+    ++thumbGeneration;
+    thumbCache.clear();
+    drafts.disconnect();
+    if (dialog.open) dialog.close();
+}
+
+const api = {
+    connect, disconnect, configure, exportFile, publish,
+    importFile:(file, options) => openProject(file, options, true),
+    loadProject:(source, options) => openProject(source, options, false),
+    get dirty() { return formChanged || drawing; },
+    get loading() { return fileBusy; },
+    get publishing() { return !!publication; },
+    get currentFrame() { return currentFrameIndex; },
+    get frameCount() { return frames.length; },
+    get fps() { return Number(field("modal-fps").value); },
+    addFrame() {
+        if (frames.length >= config.limits.maxFrames) throw report("addFrame", fault("LIMIT_EXCEEDED"));
+        if (fileBusy || playing) throw report("addFrame", fault("BUSY"));
+        stopDrawing();
+        addFrameBtn.click();
+    },
+    undo() {
+        if (fileBusy || playing) throw report("undo", fault("BUSY"));
+        stopDrawing();
+        undo();
+    },
+    preview() {
+        if (fileBusy) throw report("preview", fault("BUSY"));
+        if (!playing) { stopDrawing(); startPreview(); }
+    },
+    stopPreview() { if (playing) stopPreview(); },
+    snapshot, publishFrames
+};
+
+setMetadata(host ? {title:"", fps:Math.min(10,config.limits.maxFps), tags:[], description:""} : {
+    title:typeof currentCartoonTitle==="undefined"?"":currentCartoonTitle,
+    fps:typeof currentCartoonFps==="undefined"?10:currentCartoonFps,
+    tags:typeof currentCartoonTags==="undefined"?[]:currentCartoonTags,
+    description:typeof currentCartoonDescription==="undefined"?"":currentCartoonDescription
+});
+workspace.inert = true;
+configure();
+drafts = createDrafts({
+    field, context:config.draftContext, snapshot, restoreState, busy, stopDrawing,
+    dirty:() => formChanged, blocked:() => fileBusy || saving || !!publication,
+    drawing:() => drawing, limits:() => config.limits
+});
+api.started = initFrames().then(() => {
     initialized = true;
-    drafts = createDrafts();
     workspace.inert = false;
-}).catch(error => alert(error.message));
+});
+return api;
+}
+
+// Temporary entry for Django's legacy template. No standalone DOM lookup.
+if (typeof AnimateFXTemplate === "undefined") {
+    const legacy = createAnimateEditor(document, null, {limits:{maxFrames:5000, maxFps:30}});
+    legacy.started.then(() => legacy.connect()).catch(error => alert(error.message));
+}

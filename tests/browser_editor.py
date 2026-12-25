@@ -1,0 +1,91 @@
+"""Run with Python, Playwright and installed Chrome. No Django or external requests."""
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "web"
+
+
+def check(browser, url):
+    page = browser.new_page(reduced_motion="reduce", viewport={"width": 1280, "height": 720})
+    errors, requests = [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script("""{
+        window.early = document.createElement("animate-fx");
+        early.palette = ["#123456"];
+        early.draftContext = {owner:"guest", project:"new"};
+    }""")
+    page.on("request", lambda request: requests.append(request.url))
+    page.set_default_timeout(10000)
+    page.goto(url)
+    page.wait_for_function("document.querySelector('animate-fx').ready")
+    page.add_style_tag(content="button, img { display:none !important }")
+    page.wait_for_function("""() => {
+        const root = document.querySelector("animate-fx").shadowRoot;
+        return root.styleSheets.length === 3;
+    }""")
+    assert page.locator("#save-btn svg").is_visible()
+    page.locator("#save-btn").click()
+    assert page.locator("#saveModal").is_visible()
+    page.locator("#modal-title").press("KeyF")
+    assert not page.evaluate("!!document.fullscreenElement")
+    page.keyboard.press("Escape")
+    page.wait_for_function("editor.shadowRoot.activeElement?.id === 'save-btn'")
+    page.locator("#save-btn").click()
+    page.locator("#modal-title").fill("Test")
+    page.locator("#file-extension").select_option(".ppfa")
+    with page.expect_download() as download:
+        page.locator("#export-file").click()
+    assert download.value.suggested_filename == "Test.ppfa"
+    assert page.evaluate("editor.dirty")
+    canvas = page.locator("#draw-canvas")
+    canvas.click()
+    page.keyboard.press("f")
+    page.wait_for_function("document.fullscreenElement === editor")
+    box = canvas.bounding_box()
+    page.mouse.move(box["x"]+box["width"]/2, box["y"]+box["height"]/2)
+    page.mouse.down()
+    page.mouse.move(box["x"]+box["width"]/2+30, box["y"]+box["height"]/2)
+    page.mouse.up()
+    assert page.evaluate("""editor.shadowRoot.getElementById("draw-canvas")
+        .getContext("2d").getImageData(1500,1000,1,1).data[3] > 0""")
+    page.evaluate("document.exitFullscreen()")
+    page.wait_for_function("!document.fullscreenElement")
+    requests.clear()
+    page.evaluate((ROOT / "tests" / "browser_editor.js").read_text(encoding="utf-8"))
+    # Reload in the middle of a stroke. The new page must offer the old scope.
+    page.evaluate("document.body.append(editor)")
+    page.wait_for_function("editor.ready")
+    box = canvas.bounding_box()
+    page.mouse.move(box["x"]+40, box["y"]+40)
+    page.mouse.down()
+    page.mouse.move(box["x"]+120, box["y"]+80, steps=6)
+    page.on("dialog", lambda dialog: dialog.accept())
+    local_requests = requests[:]
+    page.reload()
+    page.mouse.up()
+    page.locator("#draft-list .btn-primary").first.click()
+    page.wait_for_function("editor.dirty")
+    assert page.evaluate("""() => editor.shadowRoot.getElementById("draw-canvas").getContext("2d")
+        .getImageData(0,0,3000,2000).data.some((v,i)=>i%4===3 && v)""")
+    assert not errors, errors
+    assert not [r for r in local_requests if r.startswith(("http:", "https:")) and not r.endswith("favicon.png")], requests
+    page.close()
+    print("OK", url)
+
+
+if __name__ == "__main__":
+    handler = partial(SimpleHTTPRequestHandler, directory=str(WEB))
+    with sync_playwright() as pw, ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        browser = pw.chromium.launch(channel="chrome")
+        try:
+            check(browser, (WEB / "index.html").as_uri())
+            check(browser, f"http://127.0.0.1:{server.server_port}/index.html")
+        finally:
+            browser.close()
+            server.shutdown()
