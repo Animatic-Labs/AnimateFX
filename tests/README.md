@@ -1,5 +1,9 @@
 # Проверки редактора перед релизом
 
+В браузерных тестах по умолчанию используется Chrome. Для Edge укажите в PowerShell `$env:TEST_BROWSER = "msedge"`, для Firefox - `$env:TEST_BROWSER = "firefox"` после `python -m playwright install firefox`. Для возврата к Chrome задайте `$env:TEST_BROWSER = "chrome"`. Проверка file:// выполняется с отключённой сетью, затем проверяется HTTP через 127.0.0.1.
+
+Для проверки совместимости в Ppaaaaa выполните `python manage.py test cartoons.tests.format_matrix` с Node.js и обоими доверенными соседними клонами. Команда `python cartoons/tests/browser_smoke.py --offline --working --channel firefox` проверяет рабочие копии обоих компонентов. Без `--working` запускаются закреплённые версии.
+
 Автоматические тесты формата: `node --test tests/*.cjs`.
 Тесты `editor.test.cjs` проверяют транспорт публикации, повторы частей и подтверждение записи. Для проверки AFX API 1.1 в установленном Chrome с Python и Playwright выполните из корня AnimateFX команду `python -B tests/browser_editor.py`.
 
