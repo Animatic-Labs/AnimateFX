@@ -2,6 +2,7 @@
 
 // IDs belong to one editor instance. Only positions and PNGs cross the API boundary.
 class AnimateFXProject {
+    #generation = 0;
     #nextFrame = 1;
     #nextImage = 1;
     #nextRevision = 1;
@@ -36,7 +37,8 @@ class AnimateFXProject {
             throw new RangeError("Invalid project");
         }
         // Legacy drafts carry no trusted IDs. Only reuse exact PNGs from this source.
-        if (!draft) this.#originals.clear();
+        this.#generation++;
+        if (!draft) this.#originals = new Map();
         if (editableOriginal) images.forEach((src, i) => this.#originals.set(src, i));
         const records = images.map((src, i) =>
             this.#frame(this.#image(src, editableOriginal ? i : this.#originals.get(src)), backgrounds[i]));
@@ -119,6 +121,18 @@ class AnimateFXProject {
         this.#change(this.#image(src), background);
     }
 
+    // Capture the exact immutable revision, including copies that share the PNG.
+    watchEncoding(onError) {
+        const generation = this.#generation;
+        const {frameId, revision, image} = this.current;
+        image.src.catch(() => {
+            if (generation !== this.#generation) return;
+            const frame = this.#frames.get(frameId);
+            if ((frame?.revision === revision && frame.image === image) ||
+                this.ordered().some(item => item.image === image)) onError();
+        });
+    }
+
     setBlankBackground(background) {
         // Initial theme configuration is not an edit or an undo step.
         this.#frames.set(this.#active, Object.freeze({...this.current, background}));
@@ -152,6 +166,23 @@ class AnimateFXProject {
     }
 
     decodeState(frameId) { return this.#reads.get(frameId)?.state ?? "idle"; }
+
+    async encodedPlan(match) {
+        const {refs, uploads} = this.publicationPlan();
+        const originals = this.#originals;
+        const unique = new Map();
+        const remap = [];
+        for (const source of uploads) {
+            const blob = await source;
+            let index = await match(blob, originals) ?? await match(blob, unique);
+            if (index === null) {
+                index = -(unique.size + 1);
+                unique.set(blob, index);
+            }
+            remap.push(index);
+        }
+        return {refs:refs.map(i => i < 0 ? remap[-i-1] : i), uploads:[...unique.keys()]};
+    }
 
     publicationPlan() {
         const known = new Map();

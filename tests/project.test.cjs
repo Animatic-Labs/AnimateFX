@@ -84,3 +84,32 @@ test("legacy drafts can reuse matching source bytes, a new import cannot", () =>
     p.reset(["B"], ["black"], 0);
     assert.deepEqual(p.publicationPlan(), {refs:[-1], uploads:["B"]});
 });
+
+test("failed encoding is reported only for a live revision of the same project", async () => {
+    const p = fixture();
+    let errors = 0;
+    for (const change of [() => p.undo(), () => p.reset(["A"], ["white"], 0),
+        () => p.draw("newer"), () => {}]) {
+        const failed = Promise.reject(Error("encode"));
+        p.draw(failed);
+        p.watchEncoding(() => errors++);
+        change();
+        await Promise.resolve();
+    }
+    assert.equal(errors, 1);
+});
+
+test("copies and undo share a pending PNG across later edits", async () => {
+    const p = fixture();
+    const blob = new Blob(["png"], {type:"image/png"});
+    const encoded = Promise.resolve(blob);
+    p.draw(encoded);
+    p.copy();
+    p.insert("empty");
+    p.paste();
+    const plan = p.encodedPlan(async () => null);
+    p.draw("newer");
+    p.undo();
+    assert.equal(p.current.image, p.at(1).image);
+    assert.deepEqual(await plan, {refs:[0,-1,-1,2], uploads:[blob]});
+});

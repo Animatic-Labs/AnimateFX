@@ -114,8 +114,8 @@ async () => {
         const canvas = el.shadowRoot.getElementById("draw-canvas");
         const strip = el.shadowRoot.getElementById("frames-strip");
         const result = {png:0, builds:0};
-        const encode = canvas.toDataURL.bind(canvas);
-        canvas.toDataURL = (...args) => { result.png++; return encode(...args); };
+        const encode = canvas.toBlob.bind(canvas);
+        canvas.toBlob = (...args) => { result.png++; return encode(...args); };
         const observer = new MutationObserver(records => {
             for (const record of records) {
                 for (const node of record.addedNodes) {
@@ -202,6 +202,93 @@ async () => {
     assert(first.currentFrame === 1 && ids().join() === [right,left].join(), "restore moved frame");
     first.undo();
     assert(first.currentFrame === 0 && ids().join() === [left,right].join(), "restore order");
+    // Hold actual PNG callbacks and release them in reverse order.
+    const race = document.createElement("animate-fx");
+    race.draftContext = {owner:"test", project:"encode"};
+    let uploaded;
+    race.transport = {
+        async begin() {return {batch:"race"};},
+        async part({image,index}) {uploaded = image; return {part:index};},
+        async finish() {return {verifiedFrames:1};}
+    };
+    await mount(race);
+    const surface = race.shadowRoot.getElementById("draw-canvas");
+    const ctx = surface.getContext("2d");
+    const realEncode = surface.toBlob.bind(surface);
+    const held = [];
+    surface.toBlob = callback => {
+        const png = new Promise(resolve => realEncode(resolve));
+        held.push(async () => callback(await png));
+    };
+    surface.toDataURL = () => { throw Error("full-size Base64"); };
+    function stroke(x) {
+        const rect = surface.getBoundingClientRect();
+        for (const [type, dx] of [["mousedown",0],["mousemove",0.1],["mouseup",0.1]]) {
+            surface.dispatchEvent(new MouseEvent(type, {
+                clientX:rect.left + rect.width * (x + dx), clientY:rect.top + rect.height/2
+            }));
+        }
+    }
+    const pixels = async blob => {
+        const bitmap = await createImageBitmap(blob);
+        const sample = document.createElement("canvas");
+        sample.width = 3;
+        const out = sample.getContext("2d");
+        [750,2250,1500].forEach((x,i) => out.drawImage(bitmap,x,1000,1,1,i,0,1,1));
+        bitmap.close();
+        return [...out.getImageData(0,0,3,1).data].join();
+    };
+    race.shadowRoot.getElementById("modal-title").value = "Race";
+    stroke(0.20);
+    const oldExport = race.exportFile();
+    stroke(0.70);
+    const both = [750,2250,1500].flatMap(x => [...ctx.getImageData(x,1000,1,1).data]);
+    assert(both[3] && both[7] && !both[11], "two strokes and transparency");
+    const newExport = race.exportFile();
+    const publishing = race.publish();
+    race.undo();
+    race.addFrame();
+    assert(held.length === 3 && race.currentFrame === 1, "navigation during encoding");
+    await held[2]();
+    await held[1]();
+    await publishing;
+    assert(race.dirty && await pixels(uploaded) === both.join(), "publication owns its revision");
+    const readPixels = async file => pixels((await PpaaaaaFormat.importFile(await file)).frames[0]);
+    assert(await readPixels(newExport) === both.join(), "latest stroke and alpha");
+    await held[0]();
+    both.fill(0,4,8);
+    assert(await readPixels(oldExport) === both.join(), "earlier snapshot");
+    assert(await readPixels(race.exportFile()) === both.join(), "undo during encoding");
+    assert(!ctx.getImageData(750,1000,1,1).data[3], "late result leaves new frame blank");
+    surface.toBlob = callback => callback(null);
+    stroke(0.20);
+    await rejects(race.exportFile(), "INVALID_FILE");
+    assert(race.dirty, "failed encode keeps dirty flag");
+    race.undo();
+    await race.exportFile();
+    const status = race.shadowRoot.getElementById("draft-status");
+    for (let i=0; i<500 && status.textContent !== "Сохранено в браузере"; i++) {
+        await new Promise(resolve => setTimeout(resolve,10));
+    }
+    assert(status.textContent === "Сохранено в браузере", "confirmed draft after undo");
+    const db = await new Promise((resolve,reject) => {
+        const request = indexedDB.open("cartoon-drafts", 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = reject;
+    });
+    const saved = await new Promise((resolve,reject) => {
+        const tx = db.transaction(["list","data"]);
+        const request = tx.objectStore("list").index("scope").get("test/encode");
+        request.onsuccess = () => {
+            const frames = tx.objectStore("data").get([request.result.id,0]);
+            frames.onsuccess = () => resolve(frames.result);
+        };
+        tx.onabort = reject;
+    });
+    db.close();
+    assert(typeof saved === "string" && await pixels(PpaaaaaFormat.fromDataURL(saved)) === both.join(),
+        "v1 draft retains the restored first stroke and transparent pixels");
+    race.remove();
     second.remove();
     first.remove();
 }

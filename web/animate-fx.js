@@ -67,7 +67,7 @@ const AnimateFXData = (() => {
                     throw fault("FRAME_LOAD_FAILED");
                 }
             }
-            images.push(await codec.toDataURL(image));
+            images.push(image);
         }
         return {meta, images};
     }
@@ -80,8 +80,7 @@ const AnimateFXData = (() => {
         signal.throwIfAborted();
         const {batch} = await waitFor(transport.begin({metadata, frameCount, signal}), signal);
         if (typeof batch !== "string" || !batch) throw fault("PUBLISH_FAILED");
-        for (const [index, src] of uploads.entries()) {
-            const image = PpaaaaaFormat.fromDataURL(src);
+        for (const [index, image] of uploads.entries()) {
             const onProgress = percent => {
                 if (Number.isFinite(percent))
                     progress({index, total:uploads.length, percent:Math.max(0, Math.min(100, percent))});

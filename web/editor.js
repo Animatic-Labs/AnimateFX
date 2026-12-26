@@ -104,18 +104,17 @@ function recolorInk(from, to) {
     drawCtx.putImageData(image, 0, 0);
 }
 
-function loadImage(src) {
-    return new Promise((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = () => reject(new Error('Не удалось открыть кадр'));
-        img.src = src;
-    });
+const loadImage = AnimateFXFrames.load;
+
+function encodingError() {
+    report("encode", fault("FRAME_LOAD_FAILED"));
+    if (fileStatus) fileStatus.textContent = "Не удалось сохранить рисунок. Отмените правку клавишей Z или повторите штрих.";
 }
 
 // Commit one stroke or background change as one undoable edit.
 function saveCurrentFrame(background = currentBg()) {
-    project.draw(drawCanvas.toDataURL(), background);
+    project.draw(AnimateFXFrames.encode(drawCanvas), background);
+    project.watchEncoding(encodingError);
     displayedImage = project.current.image;
     markChanged();
     updateCurrentThumbnail();
@@ -144,13 +143,8 @@ function thumbnailFor({imageId, src}) {
     const generation = thumbGeneration;
     thumbQueue = thumbQueue.then(async () => {
         if (generation !== thumbGeneration || !alive.has(imageId) || thumbCache.has(imageId)) return;
-        const img = new Image();
-        await new Promise(resolve => {
-            img.onload = resolve;
-            img.onerror = resolve;  // битый кадр не должен вешать очередь
-            img.src = src;
-        });
-        if (generation !== thumbGeneration || !alive.has(imageId) || !img.naturalWidth) return;
+        const img = await loadImage(src).catch(() => null);
+        if (generation !== thumbGeneration || !alive.has(imageId) || !img) return;
         thumbCtx.clearRect(0, 0, THUMB_W, THUMB_H);
         thumbCtx.drawImage(img, 0, 0, THUMB_W, THUMB_H);
         thumbCache.set(imageId, thumbCanvas.toDataURL());
@@ -286,7 +280,8 @@ async function drawOnionSkin() {
 
     // Рисуем кадры из истории с нужной прозрачностью
     for (const [i, frame] of project.onion.entries()) {
-        const img = await loadImage(frame.image.src);
+        const img = await loadImage(frame.image.src).catch(() => null);
+        if (!img) continue;
         if (generation !== onionGeneration) return;
         if (i === 0) bgCtx.globalAlpha = 0.5;      // слой 0 (50%)
         else if (i === 1) bgCtx.globalAlpha = 0.25; // слой -1 (25%)
@@ -304,7 +299,13 @@ async function loadCurrentFrame() {
     if (!frame) return false;
     const generation = ++frameLoadGeneration;
     if (displayedImage === frame.image) return true;
-    const img = await project.decode(frame.frameId, loadImage);
+    let img;
+    try {
+        img = await project.decode(frame.frameId, loadImage);
+    } catch {
+        if (generation === frameLoadGeneration) encodingError();
+        return false;
+    }
     if (!img || generation !== frameLoadGeneration || project.current !== frame || playing) return false;
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
     drawCtx.drawImage(img, 0, 0, drawCanvas.width, drawCanvas.height);
@@ -321,7 +322,8 @@ async function showCurrent() {
 
 async function initBlankProject() {
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
-    project.reset([drawCanvas.toDataURL()], [config.defaultBackground], 0);
+    project.reset([AnimateFXFrames.encode(drawCanvas)], [config.defaultBackground], 0);
+    project.watchEncoding(encodingError);
     displayedImage = project.current.image;
     await drawOnionSkin();
     updateFramesUI();
@@ -409,7 +411,8 @@ addFrameBtn.addEventListener('click', async (e) => {
     stopDrawing();
     ++frameLoadGeneration;
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
-    project.insert(drawCanvas.toDataURL(), e.ctrlKey);
+    project.insert(AnimateFXFrames.encode(drawCanvas), e.ctrlKey);
+    project.watchEncoding(encodingError);
     displayedImage = project.current.image;
     markChanged();
     updateFramesUI();
@@ -757,7 +760,7 @@ for (const id of ["modal-title", "modal-description", "modal-fps", "modal-tags"]
 
 // Предупреждение перед уходом
 function warn(e) {
-    if (formChanged) {
+    if (formChanged || drawing) {
         e.preventDefault();
         e.returnValue = 'Вы уверены, что хотите выйти? Весь текущий прогресс будет удалён.';
         return e.returnValue;
@@ -823,10 +826,10 @@ async function normalizedFrames(width,height, images) {
     for (const src of images) {
         const img=await loadImage(src);
         let blob;
-        if (img.naturalWidth===width && img.naturalHeight===height) blob=PpaaaaaFormat.fromDataURL(src);
+        if (img.naturalWidth===width && img.naturalHeight===height) blob=await src;
         else {
             ctx.clearRect(0,0,width,height); ctx.drawImage(img,0,0,width,height);
-            blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+            blob=await AnimateFXFrames.encode(canvas);
         }
         if (!blob || (size+=blob.size)>PpaaaaaFormat.LIMITS.total) throw new Error('Мульт слишком большой');
         blobs.push(blob);
@@ -906,6 +909,7 @@ function configure() {
 }
 
 async function restoreState(images, meta, index, signal) {
+    images = images.map(PpaaaaaFormat.fromDataURL);
     const first = await loadImage(images[index]);
     signal.throwIfAborted();
     if (first.naturalWidth !== meta.width || first.naturalHeight !== meta.height) throw fault("INVALID_SOURCE");
@@ -1005,14 +1009,14 @@ async function publish() {
         if (!config.features.publish || !config.transport) throw fault("FEATURE_DISABLED");
         const sent = checkedSnapshot();
         const state = revision;
-        const plan = project.publicationPlan();
+        const plan = project.encodedPlan(AnimateFXFrames.match);
         controller = publication = new AbortController();
         const {signal} = controller;
         confirmSave.disabled = true;
         drafts.checkpoint(true);
         const frameCount = sent.images.length;
         emit("publish-start", {frameCount});
-        const result = await AnimateFXData.send(config.transport, sent.meta, plan, signal, detail => {
+        const result = await AnimateFXData.send(config.transport, sent.meta, await plan, signal, detail => {
             if (publication !== controller || signal.aborted) return;
             setSaveProgress("PNG " + (detail.index + 1) + " / " + detail.total + " · " + detail.percent + "%");
             emit("publish-progress", detail);

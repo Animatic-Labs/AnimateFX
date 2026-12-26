@@ -4,14 +4,14 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 const path = require("node:path");
 const codec = require("../web/ppaaaaa.js");
-const scripts = ["project.js","editor.js","animate-fx.js"].map(file =>
+const scripts = ["frames.js","project.js","editor.js","animate-fx.js"].map(file =>
     fs.readFileSync(path.join(__dirname, "../web", file), "utf8")).join("\n");
 const api = vm.runInNewContext(scripts + "\nAnimateFXData", {
     HTMLElement:class {}, customElements:{define(){}}, PpaaaaaFormat:codec,
     structuredClone, setTimeout, clearTimeout, Blob, File
 });
 const metadata = {title:"Мульт",frame_backgrounds:["#ffffff","#000000","#ffffff"]};
-const plan = {refs:[1,-1,0],uploads:["data:image/png;base64,AQ=="]};
+const plan = {refs:[1,-1,0],uploads:[new Blob([Uint8Array.of(1)], {type:"image/png"})]};
 
 test("publication passes data, retries just the failed part and checks confirmation", async () => {
     let calls = 0;
@@ -56,4 +56,14 @@ test("validate source before reading and stop on stale revision", async () => {
     const signal = new AbortController().signal;
     await assert.rejects(api.read(source,false,{maxFrames:1,maxFps:10},signal),{code:"LIMIT_EXCEEDED"});
     await assert.rejects(api.read(source,false,{maxFrames:2,maxFps:10},signal),{code:"SOURCE_CHANGED"});
+});
+
+test("different Blobs reuse identical bytes only, including after draft restore", async () => {
+    const {match} = vm.runInNewContext(scripts + "\nAnimateFXFrames", {
+        HTMLElement:class {}, customElements:{define(){}}, PpaaaaaFormat:codec, Blob
+    });
+    const data = new Map([[new Blob(["abc"]), 0],[new Blob(["abd"]), -1]]);
+    assert.equal(await match(new Blob(["abc"]), data), 0);
+    assert.equal(await match(new Blob(["abd"]), data), -1);
+    assert.equal(await match(new Blob(["xyz"]), data), null);
 });

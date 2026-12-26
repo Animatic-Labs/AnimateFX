@@ -43,45 +43,67 @@ function createDrafts({field, context, snapshot, restoreState, busy, blocked, di
     }
 
     let pending = Promise.resolve();
+    let queued;
     function checkpoint(force = false) {
-        if (finished || (!force && (blocked() || !dirty()))) return;
+        if (!db || finished || (!force && (blocked() || !dirty()))) return;
         const next = snapshot();
-        if (!force && same(previous, next)) return;
-        if (!db) return;
-        const revision = unique();
+        if (same(queued, next)) return;
+        if (!queued && same(previous, next)) {
+            status.textContent = "Сохранено в браузере";
+            return;
+        }
+        queued = next;
+        const handle = db;
+        status.textContent = "Сохраняем в браузере…";
+        // Serialize preparation too. An older encode must never commit after a newer one.
+        pending = pending.then(() => save(handle, next)).catch(localError).finally(() => {
+            if (queued === next) queued = null;
+        });
+    }
+
+    async function save(handle, next, full = false) {
+        const before = full ? null : previous;
         const expected = version;
-        const before = previous;
+        const key = full ? unique() : id;
+        const revision = unique();
+        // Keep v1 readable by old editors. Never await FileReader inside a live transaction.
+        const strings = new Map();
+        for (const [i, source] of next.images.entries()) {
+            if (source !== before?.images[i]) {
+                strings.set(i, await PpaaaaaFormat.toDataURL(await source));
+            }
+        }
+        const conflict = await new Promise((resolve, reject) => {
+            const tx = handle.transaction(stores, "readwrite");
+            const list = tx.objectStore("list");
+            const check = list.get(key);
+            let retry = false;
+            check.onsuccess = () => {
+                if ((check.result?.version ?? null) !== (full ? null : expected)) {
+                    retry = true;
+                    return;
+                }
+                try {
+                    const data = tx.objectStore("data");
+                    for (const [i, src] of strings) data.put(src, [key, i]);
+                    if (check.result && next.images.length < check.result.count) {
+                        data.delete(IDBKeyRange.bound([key, next.images.length], [key, 5000]));
+                    }
+                    list.put({id:key, scope, version:revision, time:Date.now(),
+                        meta:next.meta, index:next.index, count:next.images.length});
+                } catch {
+                    tx.abort();
+                }
+            };
+            tx.oncomplete = () => resolve(retry);
+            tx.onabort = reject;
+        });
+        if (conflict) return save(handle, next, true);
+        id = key;
         version = revision;
         previous = next;
-        status.textContent = "Сохраняем в браузере…";
-        try {
-            const tx = db.transaction(stores, "readwrite");
-            const list = tx.objectStore("list");
-            const check = list.get(id);
-            check.onsuccess = () => {
-                // A second tab may have continued the same draft.
-                const incremental = check.result && check.result.version === expected;
-                if (check.result && !incremental) id = unique();
-                const data = tx.objectStore("data");
-                next.images.forEach((src, i) => {
-                    if (!incremental || src !== before.images[i]) data.put(src, [id, i]);
-                });
-                if (incremental && next.images.length < check.result.count) {
-                    data.delete(IDBKeyRange.bound([id, next.images.length], [id, 5000]));
-                }
-                list.put({id, scope, version: revision, time: Date.now(),
-                    meta: next.meta, index: next.index, count: next.images.length});
-            };
-            pending = new Promise(resolve => {
-                tx.addEventListener("complete", resolve);
-                tx.addEventListener("abort", resolve);
-            });
-            tx.oncomplete = () => {
-                if (version === revision && !finished) status.textContent = "Сохранено в браузере";
-            };
-            tx.onabort = localError;
-        } catch {
-            localError();
+        if (queued === next && !finished && !drawing() && same(next, snapshot())) {
+            status.textContent = "Сохранено в браузере";
         }
     }
 
@@ -104,6 +126,8 @@ function createDrafts({field, context, snapshot, restoreState, busy, blocked, di
         const {signal} = session;
         busy(true);
         try {
+            await pending;
+            signal.throwIfAborted();
             const tx = db.transaction(stores);
             const [current, images] = await Promise.all([
                 read(tx.objectStore("list").get(item.id)),
@@ -174,7 +198,7 @@ function createDrafts({field, context, snapshot, restoreState, busy, blocked, di
             flush();
             if (event.persisted) {
                 clearInterval(timer);
-                db?.close();
+                closeAfterSave();
                 db = null;
             }
         }, listener);
@@ -204,11 +228,16 @@ function createDrafts({field, context, snapshot, restoreState, busy, blocked, di
         } catch { if (!signal.aborted) localError(); }
     }
 
+    function closeAfterSave() {
+        const handle = db;
+        if (handle) pending.then(() => handle.close());
+    }
+
     function disconnect() {
         flush();
         session?.abort();
         clearInterval(timer);
-        db?.close();
+        closeAfterSave();
         db = null;
         if (picker.open) picker.close();
     }
@@ -233,10 +262,15 @@ function createDrafts({field, context, snapshot, restoreState, busy, blocked, di
     }
 
     function resume() {
+        if (status.textContent === "Сохранено в браузере") status.textContent = "";
         if (!finished) return;
         finished = false;
-        id = unique();
-        version = previous = null;
+        // A new edit during publication belongs to a fresh draft. Reset only
+        // after the old transaction has finished updating its ID and version.
+        pending = pending.then(() => {
+            id = unique();
+            version = previous = null;
+        });
     }
     return {checkpoint, snapshot, same, published, beforeImport, connect, disconnect, resume};
 }
