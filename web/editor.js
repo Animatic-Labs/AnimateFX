@@ -1,15 +1,25 @@
-// editor.js
+"use strict";
+const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.0.3"});
 
-let drawCanvas = document.getElementById('draw-canvas');
+// One closure per component.
+function createAnimateEditor(root, host, config, emit = () => {}) {
+const field = id => root.getElementById(id);
+const afxVersion = field("afx-version");
+if (afxVersion) {
+    afxVersion.textContent = AFX_EDITOR.version;
+}
+
+let drawCanvas = field('draw-canvas');
 let drawCtx = drawCanvas.getContext('2d');
-let bgCanvas = document.getElementById('background-canvas');
+let bgCanvas = field('background-canvas');
 let bgCtx = bgCanvas.getContext('2d');
 
 let drawing = false;
+// Theme changes must never recolour an imported, restored or edited frame.
+let pristine = true;
 
-let frames = [];
-let currentFrameIndex = -1;
-let history = []; // история предыдущих кадров (макс. 3)
+const project = new AnimateFXProject();
+let displayedImage = null;
 
 let currentTool = 'pencil';
 let currentColor = '#000000';
@@ -22,29 +32,27 @@ let fileBusy = false;
 let initialized = false;
 
 // Элементы управления
-const addFrameBtn = document.getElementById('add-frame');
-const deleteFrameBtn = document.getElementById('delete-frame');
-const previewBtn = document.getElementById('preview-btn');
-const saveBtn = document.getElementById('save-btn');
-const pencilTool = document.getElementById('pencil-tool');
-const eraserTool = document.getElementById('eraser-tool');
-const sizeBtns = document.querySelectorAll('.size-btn');
-const colorBtns = document.querySelectorAll('.color-btn');
-const framesStrip = document.getElementById('frames-strip');
-const saveModal = new bootstrap.Modal(document.getElementById('saveModal'));
-const confirmSave = document.getElementById('confirm-save');
-const modalTitleInput = document.getElementById('modal-title');
-const frameBackgroundsInput = document.getElementById('frame-backgrounds-input');
-const bgToggleBtn = document.getElementById('bg-toggle');
-const inkBtn = document.querySelector('.color-btn.ink-color');
+const addFrameBtn = field('add-frame');
+const deleteFrameBtn = field('delete-frame');
+const previewBtn = field('preview-btn');
+const saveBtn = field('save-btn');
+const pencilTool = field('pencil-tool');
+const eraserTool = field('eraser-tool');
+const sizeBtns = root.querySelectorAll('.size-btn');
+let colorBtns = root.querySelectorAll('.color-btn');
+const framesStrip = field('frames-strip');
+const dialog = field("saveModal");
+for (const close of dialog.querySelectorAll("[data-close]"))
+    close.addEventListener("click", () => dialog.close());
+dialog.addEventListener("close", () => saveBtn.focus());
+const confirmSave = field('confirm-save');
+const modalTitleInput = field('modal-title');
+const bgToggleBtn = field('bg-toggle');
+const inkBtn = root.querySelector('.color-btn.ink-color');
 
-// Фон каждого кадра (#000000 / #ffffff), параллельно frames. Кадры
-// прозрачные - фон только подкладывается под них (холст, миниатюры, а на
-// сервере - сборка GIF). Начальные фоны - из json_script в editor.html,
-// на сервер уходят через скрытое поле формы.
 const BLACK = '#000000';
 const WHITE = '#ffffff';
-let frameBgs = [];
+
 
 // ========== Вспомогательные функции ==========
 
@@ -54,28 +62,12 @@ function contrastColor(bg) {
 }
 
 function currentBg() {
-    return frameBgs[currentFrameIndex] || WHITE;
+    return project.current?.background ?? WHITE;
 }
 
 function selectColor(color) {
     colorBtns.forEach(b => b.classList.toggle('active', b.dataset.color === color));
     currentColor = color;
-}
-
-// Фоны из json_script: ровно count штук, неизвестные и недостающие -
-// fallback (белый для готовых мультов - так они рисовались до появления
-// фонов; чёрный для нового мульта)
-function readFrameBackgrounds(count, fallback) {
-    let seed = [];
-    try {
-        seed = JSON.parse(document.getElementById('frame-backgrounds-data').textContent);
-    } catch (e) { /* страница ошибки сохранения - фонов нет */ }
-    if (!Array.isArray(seed)) seed = [];
-    const result = [];
-    for (let i = 0; i < count; i++) {
-        result.push(seed[i] === BLACK || seed[i] === WHITE ? seed[i] : fallback);
-    }
-    return result;
 }
 
 // Показать фон текущего кадра: подложка холста (CSS-переменная в
@@ -85,10 +77,11 @@ function applyBackground() {
     const bg = currentBg();
     const ink = contrastColor(bg);
     const oldInk = inkBtn.dataset.color;
-    document.documentElement.style.setProperty('--canvas-bg', bg);
+    workspace.style.setProperty('--canvas-bg', bg);
     inkBtn.dataset.color = ink;
     inkBtn.style.background = ink;
     inkBtn.title = ink === WHITE ? 'Белый' : 'Чёрный';
+    inkBtn.setAttribute("aria-label", inkBtn.title);
     selectColor(currentColor === oldInk || currentColor === bg ? ink : currentColor);
 }
 
@@ -111,22 +104,20 @@ function recolorInk(from, to) {
     drawCtx.putImageData(image, 0, 0);
 }
 
-function loadImage(src) {
-    return new Promise((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = () => reject(new Error('Не удалось открыть кадр'));
-        img.src = src;
-    });
+const loadImage = AnimateFXFrames.load;
+
+function encodingError() {
+    report("encode", fault("FRAME_LOAD_FAILED"));
+    if (fileStatus) fileStatus.textContent = "Не удалось сохранить рисунок. Отмените правку клавишей Z или повторите штрих.";
 }
 
-// Сохранить текущее состояние drawCanvas в frames
-function saveCurrentFrame(changed = false) {
-    // Switching or saving untouched frames must preserve the original PNG bytes.
-    if (!changed && !drawing) return;
-    if (currentFrameIndex >= 0 && currentFrameIndex < frames.length) {
-        frames[currentFrameIndex] = drawCanvas.toDataURL();
-    }
+// Commit one stroke or background change as one undoable edit.
+function saveCurrentFrame(background = currentBg()) {
+    project.draw(AnimateFXFrames.encode(drawCanvas), background);
+    project.watchEncoding(encodingError);
+    displayedImage = project.current.image;
+    markChanged();
+    updateCurrentThumbnail();
 }
 
 // ========== Миниатюры кадров ==========
@@ -136,77 +127,214 @@ function saveCurrentFrame(changed = false) {
 // нарисованным.
 const THUMB_W = 120;
 const THUMB_H = 80;
-const thumbCache = new Map();  // кадр (dataURL) -> миниатюра (dataURL)
+const thumbCache = new Map();  // imageId -> миниатюра (dataURL)
 const thumbCanvas = document.createElement('canvas');
 thumbCanvas.width = THUMB_W;
 thumbCanvas.height = THUMB_H;
 const thumbCtx = thumbCanvas.getContext('2d');
 let thumbQueue = Promise.resolve();
+let alive = new Set();
+let thumbGeneration = 0;
 
 // Миниатюры делаются по одной, в очереди: распаковывать сотни
 // полноразмерных кадров разом - тот же удар по памяти.
-function thumbnailFor(frame) {
-    if (thumbCache.has(frame)) return Promise.resolve(thumbCache.get(frame));
-    thumbQueue = thumbQueue.then(async () => {
-        if (thumbCache.has(frame)) return;
-        const img = new Image();
-        await new Promise(resolve => {
-            img.onload = resolve;
-            img.onerror = resolve;  // битый кадр не должен вешать очередь
-            img.src = frame;
-        });
-        if (!img.naturalWidth) return;
-        thumbCtx.clearRect(0, 0, THUMB_W, THUMB_H);
-        thumbCtx.drawImage(img, 0, 0, THUMB_W, THUMB_H);
-        thumbCache.set(frame, thumbCanvas.toDataURL());
-    });
-    return thumbQueue.then(() => thumbCache.get(frame));
+function makeThumbnail(img) {
+    thumbCtx.clearRect(0, 0, THUMB_W, THUMB_H);
+    thumbCtx.drawImage(img, 0, 0, THUMB_W, THUMB_H);
+    return thumbCanvas.toDataURL();
 }
 
-function setThumb(img, frame) {
-    img._frame = frame;  // к моменту готовности кадр в этом <img> мог смениться
-    const cached = thumbCache.get(frame);
+function thumbnailFor({imageId, src}) {
+    if (thumbCache.has(imageId)) return Promise.resolve(thumbCache.get(imageId));
+    const generation = thumbGeneration;
+    thumbQueue = thumbQueue.then(async () => {
+        if (generation !== thumbGeneration || !alive.has(imageId) || thumbCache.has(imageId)) return;
+        const img = await loadImage(src).catch(() => null);
+        if (generation !== thumbGeneration || !alive.has(imageId) || !img) return;
+        thumbCache.set(imageId, makeThumbnail(img));
+    });
+    return thumbQueue.then(() => thumbCache.get(imageId));
+}
+
+function setThumb(img, image) {
+    img.dataset.imageId = image.imageId;
+    const cached = thumbCache.get(image.imageId);
     if (cached) {
         img.src = cached;
         return;
     }
-    img.removeAttribute('src');
-    thumbnailFor(frame).then(thumb => {
-        if (thumb && img._frame === frame) img.src = thumb;
+    img.removeAttribute("src");
+    thumbnailFor(image).then(thumb => {
+        if (thumb && img.dataset.imageId === String(image.imageId)) img.src = thumb;
     });
 }
 
-// Убрать из кэша миниатюры кадров, которых больше нет (каждый штрих
-// создаёт новый кадр - без чистки кэш держал бы все старые версии)
 function pruneThumbCache() {
-    const alive = new Set(frames);
-    for (const frame of thumbCache.keys()) {
-        if (!alive.has(frame)) thumbCache.delete(frame);
+    alive = new Set(project.ordered().map(frame => frame.image.imageId));
+    for (const id of thumbCache.keys()) {
+        if (!alive.has(id)) thumbCache.delete(id);
     }
 }
 
-// Обновление миниатюры текущего кадра
 function updateCurrentThumbnail() {
-    // Reuse the decoded drawing layer instead of decoding a full PNG per stroke.
-    const src = frames[currentFrameIndex];
+    const {image, frameId} = project.current;
     pruneThumbCache();
-    if (src && !thumbCache.has(src)) {
+    if (!thumbCache.has(image.imageId)) {
         thumbCtx.clearRect(0, 0, THUMB_W, THUMB_H);
         thumbCtx.drawImage(drawCanvas, 0, 0, THUMB_W, THUMB_H);
-        thumbCache.set(src, thumbCanvas.toDataURL());
+        thumbCache.set(image.imageId, thumbCanvas.toDataURL());
     }
-    const thumb = document.querySelector(`.frame-thumb[data-index="${currentFrameIndex}"]`);
+    const thumb = root.querySelector(`.frame-thumb[data-frame-id="${frameId}"]`);
     if (thumb) {
-        setThumb(thumb, frames[currentFrameIndex]);
+        setThumb(thumb, image);
         thumb.style.background = currentBg();
     }
+}
+
+// The last displayed frame stays selected while a requested frame is missing.
+// Never let a stroke intended for the pending selection reach that canvas.
+let loader = null, wanted = null, announced = false, completed = false;
+let lastProgress = "", sourceOriginal = false;
+const loadStatus = field("load-status");
+const loadErrors = field("frame-errors");
+const thumbNodes = new Map();
+
+function editable() {
+    return initialized && !fileBusy && !playing && wanted === null &&
+        displayedImage === project.current.image;
+}
+
+function progress() {
+    if (!initialized || !announced) return;
+    const loaded = project.loadedCount, total = project.length;
+    const complete = loaded === total;
+    const key = loaded + "/" + total;
+    if (lastProgress !== key) {
+        lastProgress = key;
+        emit("load-progress", {loaded,total});
+    }
+    loadStatus.hidden = complete;
+    if (!complete) loadStatus.textContent = "Загружено кадров " + key +
+        (wanted !== null ? ". Ожидание выбранного кадра." : "");
+    previewBtn.disabled = fileBusy || (!complete && !loader);
+    exportBtn.disabled = fileBusy || !complete;
+    confirmSave.disabled = fileBusy || !complete || !!publication;
+    if (complete && !completed) {
+        completed = true;
+        emit("load-complete", {loaded,total});
+        if (loader && formChanged) drafts.checkpoint();
+    }
+}
+
+function announce() {
+    if (!initialized || announced || !connected) return;
+    announced = true;
+    emit("project-ready", {frameCount:project.length});
+    progress();
+}
+
+function prioritize() {
+    if (!loader || completed) return;
+    const priorities = [];
+    function add(frame) {
+        if (frame?.image.src === null) priorities.push(frame.image.missing);
+    }
+    project.onion.forEach(add);
+    const current = project.index;
+    if (playing) {
+        for (let i=1; i<=3; i++) add(project.at((current+i)%project.length));
+    }
+    const start = Math.floor(framesStrip.scrollLeft / 59);
+    const end = Math.min(project.length, start + Math.ceil(framesStrip.clientWidth/59) + 1);
+    for (let i=start; i<end; i++) add(project.at(i));
+    add(project.at(current-1));
+    add(project.at(current+1));
+    loader.prioritize(project.byId(wanted)?.image.missing, priorities);
+}
+framesStrip.addEventListener("scroll", prioritize);
+
+function selectPending(id) {
+    thumbNodes.get(wanted)?.removeAttribute("aria-busy");
+    wanted = id;
+    if (id !== null) thumbNodes.get(id)?.setAttribute("aria-busy", "true");
+    drawCanvas.inert = deleteFrameBtn.disabled = bgToggleBtn.disabled = id !== null;
+    prioritize();
+    progress();
+}
+
+function frameError(id, index, code, retry) {
+    const row = document.createElement("p");
+    const title = code === "SOURCE_CHANGED" ? "Исходный мульт изменился. Обновите страницу." :
+        code === "ACCESS_DENIED" ? "Доступ к исходнику закрыт." :
+        code === "LIMIT_EXCEEDED" ? "Превышено ограничение размера мульта." :
+        "Не удалось загрузить кадр " + index + ".";
+    row.textContent = title;
+    if (retry) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-secondary btn-sm ms-2";
+        button.textContent = "Повторить";
+        button.onclick = () => {
+            if (fileBusy || loader?.stopped) return;
+            row.remove();
+            retry();
+        };
+        row.append(button);
+    }
+    loadErrors.append(row);
+    emit("frame-error", {frameId:id, index, code, retryable:!!retry});
+}
+
+function createLoader(input) {
+    const queue = new AnimateFXFrameLoader(input, {
+        drawing:() => drawing,
+        thumbnail:makeThumbnail,
+        loaded(job, {image,background,thumbnail}) {
+            if (queue !== loader || !connected) return;
+            for (const frame of job.frames) {
+                if (!project.fillMissing(frame, image, background, sourceOriginal)) continue;
+                const current = project.byId(frame.frameId);
+                const thumb = thumbNodes.get(frame.frameId);
+                if (thumb) {
+                    alive.add(current.image.imageId);
+                    thumbCache.set(current.image.imageId, thumbnail);
+                    thumb.removeAttribute("aria-disabled");
+                    thumb.alt = thumb.title = "";
+                    thumb.parentElement.style.border = "";
+                    thumb.style.background = background;
+                    setThumb(thumb, current.image);
+                }
+                if (wanted === frame.frameId) {
+                    project.select(wanted);
+                    selectPending(null);
+                    showCurrent();
+                }
+            }
+            progress();
+        },
+        failed(job, retryable) {
+            if (queue !== loader || !connected) return;
+            if (!retryable) loadErrors.replaceChildren();
+            if (playing) stopPreview();
+            for (const frame of job.frames) {
+                const thumb = thumbNodes.get(frame.frameId);
+                if (thumb) thumb.alt = "Ошибка";
+                frameError(frame.frameId, Number(thumb?.dataset.index ?? job.index), job.code,
+                    retryable ? () => queue.retry(job.index) : null);
+            }
+            if (!retryable || job.frames.some(f => f.frameId === wanted)) selectPending(null);
+            emit("error", {operation:"getFrame",code:job.code});
+        }
+    });
+    return queue;
 }
 
 // Полное обновление списка миниатюр
 function updateFramesUI() {
     pruneThumbCache();
+    thumbNodes.clear();
     framesStrip.innerHTML = '';
-    frames.forEach((frame, index) => {
+    project.ordered().forEach((frame, index) => {
         // Создаём контейнер для миниатюры и номера
         let container = document.createElement('div');
         container.style.position = 'relative';
@@ -215,11 +343,19 @@ function updateFramesUI() {
 
         // Миниатюра
         let img = document.createElement('img');
-        setThumb(img, frame);
+        if (frame.image.src) setThumb(img, frame.image);
+        else {
+            img.alt = "Нет кадра";
+            img.title = "Для восстановления кадра нужен исходник";
+            img.setAttribute("aria-disabled", "true");
+            container.style.border = "2px dashed orange";
+        }
+        thumbNodes.set(frame.frameId, img);
+        img.dataset.frameId = frame.frameId;
         img.className = 'frame-thumb';
-        img.style.background = frameBgs[index];
+        img.style.background = frame.background;
         img.dataset.index = index;
-        if (index === currentFrameIndex) img.classList.add('current');
+        if (frame === project.current) img.classList.add('current');
 
         // Номер кадра
         let number = document.createElement('span');
@@ -243,56 +379,30 @@ function updateFramesUI() {
 
         // Обработчик клика на контейнер
         container.addEventListener('click', async () => {
-            if (playing || fileBusy || saving || !initialized) return;
-            if (currentFrameIndex !== index) {
-                saveCurrentFrame();
-                updateHistory(index);
-                currentFrameIndex = index;
-                await loadCurrentFrame();
-                await drawOnionSkin();
-                updateFramesUI();
+            if (playing || fileBusy || !initialized) return;
+            stopDrawing();
+            const target = project.byId(frame.frameId);
+            if (!target?.image.src) {
+                if (loader && !loader.stopped) {
+                    selectPending(frame.frameId);
+                    if (loader.errors.some(job => job.index === target.image.missing)) selectPending(null);
+                }
+                return;
             }
+            selectPending(null);
+            if (project.select(frame.frameId)) await showCurrent();
         });
 
         framesStrip.appendChild(container);
     });
 }
 
-// ========== Работа с историей ==========
-
-// Обновление истории при выборе нового кадра
-function updateHistory(newIndex) {
-    const oldIndex = currentFrameIndex;
-    if (oldIndex === newIndex || oldIndex === -1) return;
-
-    history.unshift(oldIndex);
-    // Убираем дубликаты
-    history = history.filter((value, idx, self) => self.indexOf(value) === idx);
-    // Ограничиваем длину 3
-    if (history.length > 3) history = history.slice(0, 3);
-}
-
-// Коррекция истории после вставки кадра (все индексы >= startIdx увеличиваются на 1)
-function adjustHistoryAfterInsert(startIdx) {
-    history = history.map(idx => idx >= startIdx ? idx + 1 : idx);
-}
-
-// Коррекция истории после удаления кадра (индексы > deleteIdx уменьшаются на 1, равные удаляются)
-function adjustHistoryAfterDelete(deleteIdx) {
-    history = history.map(idx => {
-        if (idx > deleteIdx) return idx - 1;
-        if (idx === deleteIdx) return -1;
-        return idx;
-    }).filter(idx => idx !== -1);
-}
-
 // ========== Работа с фоновыми слоями (луковая шелуха) ==========
 
-// Шелуха подкрашивается в зелёный: штрихи прошлых кадров смешиваются с
-// ONION_TINT (ONION_TINT_STRENGTH - доля зелёного). Так шелуху легко
+// Штрихи прошлых кадров смешиваются с заданным цветом просвета. Так шелуху легко
 // отличить от текущего кадра, и она видна даже там, где чернила совпадают
 // с фоном кадра (чёрное на чёрном, белое на белом).
-const ONION_TINT = document.documentElement.dataset.siteTheme === 'scary' ? '#7fff00' : '#81d9ff';
+const DEFAULT_TINT = "#81d9ff";
 const ONION_TINT_STRENGTH = 0.6;
 let onionCanvas = null;
 
@@ -307,17 +417,20 @@ function tintedOnionFrame(img) {
     ctx.globalAlpha = 1.0;
     ctx.clearRect(0, 0, onionCanvas.width, onionCanvas.height);
     ctx.drawImage(img, 0, 0, onionCanvas.width, onionCanvas.height);
-    // source-atop: зелёный ложится только на уже нарисованные штрихи
+    // source-atop окрашивает только уже нарисованные штрихи
     ctx.globalCompositeOperation = 'source-atop';
     ctx.globalAlpha = ONION_TINT_STRENGTH;
-    ctx.fillStyle = ONION_TINT;
+    ctx.fillStyle = config.onionTint ?? DEFAULT_TINT;
     ctx.fillRect(0, 0, onionCanvas.width, onionCanvas.height);
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1.0;
     return onionCanvas;
 }
 
+let onionGeneration = 0;
 async function drawOnionSkin() {
+    const generation = ++onionGeneration;
+    bgCtx.globalAlpha = 1;
     // вызывается после любой смены текущего кадра - заодно показываем его фон
     applyBackground();
     bgCtx.clearRect(0, 0, bgCanvas.width, bgCanvas.height);
@@ -325,10 +438,10 @@ async function drawOnionSkin() {
     bgCtx.fillRect(0, 0, bgCanvas.width, bgCanvas.height);
 
     // Рисуем кадры из истории с нужной прозрачностью
-    for (let i = 0; i < history.length; i++) {
-        const idx = history[i];
-        if (idx < 0 || idx >= frames.length) continue;
-        const img = await loadImage(frames[idx]);
+    for (const [i, frame] of project.onion.entries()) {
+        const img = await loadImage(frame.image.src).catch(() => null);
+        if (!img) continue;
+        if (generation !== onionGeneration) return;
         if (i === 0) bgCtx.globalAlpha = 0.5;      // слой 0 (50%)
         else if (i === 1) bgCtx.globalAlpha = 0.25; // слой -1 (25%)
         else if (i === 2) bgCtx.globalAlpha = 0.125; // слой -2 (12.5%)
@@ -341,69 +454,59 @@ async function drawOnionSkin() {
 
 let frameLoadGeneration=0;
 async function loadCurrentFrame() {
-    if (currentFrameIndex < 0 || currentFrameIndex >= frames.length) return;
-    const generation=++frameLoadGeneration;
-    const src=frames[currentFrameIndex];
-    const img = await loadImage(src);
-    if(generation!==frameLoadGeneration || frames[currentFrameIndex]!==src) return;
+    const frame = project.current;
+    if (!frame) return false;
+    const generation = ++frameLoadGeneration;
+    if (displayedImage === frame.image) return true;
+    let img;
+    try {
+        img = await project.decode(frame.frameId, loadImage);
+    } catch {
+        if (generation === frameLoadGeneration) encodingError();
+        return false;
+    }
+    if (!img || generation !== frameLoadGeneration || project.current !== frame || playing) return false;
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
     drawCtx.drawImage(img, 0, 0, drawCanvas.width, drawCanvas.height);
+    displayedImage = frame.image;
+    return true;
+}
+
+async function showCurrent() {
+    prioritize();
+    updateFramesUI();
+    if (await loadCurrentFrame()) await drawOnionSkin();
 }
 
 // ========== Инициализация ==========
 
-async function initFrames() {
-    undoStack = [];
-    history = [];
-    // кисть по умолчанию - чернила первого кадра (в шаблоне уже выбраны)
-    currentColor = inkBtn.dataset.color;
-    if (typeof framesData !== 'undefined' && framesData.length > 0) {
-        frames = framesData.slice();
-        const first=await loadImage(frames[0]);
-        if(first.naturalWidth!==drawCanvas.width || first.naturalHeight!==drawCanvas.height) {
-            // Imported cartoons have uniform frame sizes. Legacy mixed-size
-            // projects continue to use the original editor canvas.
-            let uniform=true;
-            for(const src of frames) {
-                const image=await loadImage(src);
-                if(image.naturalWidth!==first.naturalWidth || image.naturalHeight!==first.naturalHeight) { uniform=false; break; }
-            }
-            if(uniform) resizeCanvases(first.naturalWidth,first.naturalHeight);
-        }
-        frameBgs = readFrameBackgrounds(frames.length, WHITE);
-        currentFrameIndex = 0;
-        await loadCurrentFrame();
-        await drawOnionSkin();
-        updateFramesUI();
-    } else {
-        // Создаём первый пустой кадр (прозрачный)
-        drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
-        frames.push(drawCanvas.toDataURL());
-        frameBgs = readFrameBackgrounds(1, BLACK);
-        currentFrameIndex = 0;
-        await drawOnionSkin();  // пока нет предыдущих, просто фон
-        updateFramesUI();
-    }
-    pushState();
-    updateSizeButtons();
-    updateToolUI()
+async function initBlankProject() {
+    drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+    project.reset([AnimateFXFrames.encode(drawCanvas)], [config.defaultBackground], 0);
+    project.watchEncoding(encodingError);
+    displayedImage = project.current.image;
+    await drawOnionSkin();
+    updateFramesUI();
+    initialized = true;
+    workspace.inert = false;
 }
 
 // ========== Рисование (только на drawCanvas) ==========
 
 function getCanvasCoords(e) {
     const rect = drawCanvas.getBoundingClientRect();
-    const scaleX = drawCanvas.width / rect.width;
-    const scaleY = drawCanvas.height / rect.height;
-    const mouseX = (e.clientX - rect.left) * scaleX;
-    const mouseY = (e.clientY - rect.top) * scaleY;
+    const left = drawCanvas.clientLeft || 0, top = drawCanvas.clientTop || 0;
+    const scaleX = drawCanvas.width / (rect.width - 2 * left);
+    const scaleY = drawCanvas.height / (rect.height - 2 * top);
+    const mouseX = (e.clientX - rect.left - left) * scaleX;
+    const mouseY = (e.clientY - rect.top - top) * scaleY;
     return { x: mouseX, y: mouseY };
 }
 
 function startDrawing(e) {
-    if (fileBusy || !initialized || saving || playing) return;
+    drawCanvas.focus({preventScroll:true});
+    if (!editable()) return;
     drawing = true;
-    pushState()
     cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
     const coords = getCanvasCoords(e);
     if (currentTool === 'eraser') {
@@ -432,9 +535,8 @@ function stopDrawing() {
         drawing = false;
         drawCtx.closePath();
         drawCtx.globalCompositeOperation = 'source-over';
-        saveCurrentFrame(true);
-        markChanged();
-        updateCurrentThumbnail();
+        saveCurrentFrame();
+        loader?.pump();
         if (lastMouseCoords) {
             drawCursor(lastMouseCoords.x, lastMouseCoords.y);
         }
@@ -462,78 +564,47 @@ drawCanvas.addEventListener('mouseout', () => {
 // ========== Управление кадрами ==========
 
 addFrameBtn.addEventListener('click', async (e) => {
-    if (playing || fileBusy || saving || !initialized) return;
-    if (frames.length >= 5000) {
-        alert('Достигнут лимит кадров (5000). Нельзя добавить новый кадр.');
+    if (playing || fileBusy || !initialized) return;
+    if (project.length >= config.limits.maxFrames) {
+        alert('Достигнут лимит кадров. Нельзя добавить новый кадр.');
         return;
     }
-    pushState()
-    markChanged();
-    saveCurrentFrame();
+    stopDrawing();
+    if (wanted !== null) selectPending(null);
+    ++frameLoadGeneration;
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
-    const emptyFrame = drawCanvas.toDataURL();
-    const oldIdx = currentFrameIndex;
-    const newBg = currentBg();  // новый кадр - на фоне текущего
-
-    if (e.ctrlKey) {
-        // Вставить перед текущим кадром (Ctrl)
-        frames.splice(oldIdx, 0, emptyFrame);
-        frameBgs.splice(oldIdx, 0, newBg);
-        adjustHistoryAfterInsert(oldIdx); // сдвигаем индексы в истории
-        // Добавляем старый кадр (теперь он на позиции oldIdx+1) в историю
-        history.unshift(oldIdx + 1);
-        // Убираем дубликаты и ограничиваем 3
-        history = [...new Set(history)];
-        if (history.length > 3) history = history.slice(0, 3);
-        currentFrameIndex = oldIdx; // новый кадр становится текущим
-    } else {
-        // Вставить после текущего кадра
-        frames.splice(oldIdx + 1, 0, emptyFrame);
-        frameBgs.splice(oldIdx + 1, 0, newBg);
-        adjustHistoryAfterInsert(oldIdx); // сдвигаем индексы в истории
-        // Добавляем старый кадр (он остаётся на позиции oldIdx) в историю
-        history.unshift(oldIdx);
-        history = [...new Set(history)];
-        if (history.length > 3) history = history.slice(0, 3);
-        currentFrameIndex = oldIdx + 1; // переключаемся на новый кадр
-    }
-
-    await loadCurrentFrame();
-    await drawOnionSkin();
+    project.insert(AnimateFXFrames.encode(drawCanvas), e.ctrlKey);
+    project.watchEncoding(encodingError);
+    displayedImage = project.current.image;
+    markChanged();
     updateFramesUI();
+    await drawOnionSkin();
 });
 
-deleteFrameBtn.addEventListener('click', async () => {
-    if (playing || fileBusy || saving || !initialized) return;
-    pushState()
-    if (frames.length <= 1) {
-        alert('Нельзя удалить единственный кадр');
+deleteFrameBtn.addEventListener("click", async () => {
+    if (playing || fileBusy || !initialized) return;
+    stopDrawing();
+    if (wanted !== null) return;
+    if (!project.remove()) {
+        alert("Нельзя удалить единственный доступный кадр");
         return;
     }
-    saveCurrentFrame();
-    const oldIdx = currentFrameIndex;
     markChanged();
-    frames.splice(oldIdx, 1);
-    frameBgs.splice(oldIdx, 1);
-    if (currentFrameIndex >= frames.length) {
-        currentFrameIndex = frames.length - 1;
-    }
-    adjustHistoryAfterDelete(oldIdx);
-    await loadCurrentFrame();
-    await drawOnionSkin();
-    updateFramesUI();
+    await showCurrent();
 });
 
 // ========== Предпросмотр ==========
 
 async function drawPreviewFrame(index,generation) {
-    const img = await loadImage(frames[index]);
+    const frame = project.at(index);
+    const img = await loadImage(frame.image.src);
     if (!playing || generation!==previewGeneration) return false;
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
     drawCtx.drawImage(img, 0, 0, drawCanvas.width, drawCanvas.height);
     // Скрываем шелуху, очистив bgCanvas и залив его фоном этого кадра
     bgCtx.clearRect(0, 0, bgCanvas.width, bgCanvas.height);
-    bgCtx.fillStyle = frameBgs[index];
+    bgCtx.fillStyle = frame.background;
+    displayedImage = frame.image;
     bgCtx.fillRect(0, 0, bgCanvas.width, bgCanvas.height);
     return true;
 }
@@ -547,10 +618,15 @@ previewBtn.addEventListener('click', () => {
 });
 
 function startPreview() {
-    if (frames.length < 1 || fileBusy) return;
-    fps = Number(document.getElementById('modal-fps').value) || 10;
+    if (project.length < 1 || fileBusy || playing || (!project.complete && !loader)) return;
+    if (wanted !== null) selectPending(null);
+    stopDrawing();
+    fps = Math.min(config.limits.maxFps, Math.max(1, Number(field('modal-fps').value) || 10));
     playing = true;
-    previewBtn.innerHTML = '<i class="bi bi-pause-fill"></i>';
+    prioritize();
+    previewBtn.querySelector("path").setAttribute("d","M8 4V20M16 4V20");
+    previewBtn.setAttribute("aria-label","Пауза");
+    previewBtn.setAttribute("aria-pressed","true");
     previewBtn.title = 'Пауза';
     const generation=++previewGeneration;
     let pending=false;
@@ -558,9 +634,21 @@ function startPreview() {
         if(pending) return;
         pending=true;
         try {
-            const next=(currentFrameIndex+1)%frames.length;
+            const next=(project.index+1)%project.length;
+            if (!project.at(next).image.src) {
+                if (loader?.stopped || loader?.errors.some(job => job.index === project.at(next).image.missing)) {
+                    stopPreview();
+                    return;
+                }
+                loadStatus.textContent = "Предпросмотр ожидает кадр " + next + ".";
+                loader?.prioritize(project.at(next).image.missing, []);
+                return;
+            }
             if(await drawPreviewFrame(next,generation)) {
-                currentFrameIndex=next; updateFramesUI();
+                thumbNodes.get(project.current.frameId)?.classList.remove("current");
+                project.select(project.at(next).frameId, false);
+                thumbNodes.get(project.current.frameId)?.classList.add("current");
+                prioritize();
             }
         } catch(error) { stopPreview(); alert(error.message); }
         finally {pending=false;}
@@ -570,7 +658,9 @@ function startPreview() {
 function stopPreview() {
     playing = false;
     previewGeneration++;
-    previewBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
+    previewBtn.querySelector("path").setAttribute("d","M6 3L21 12L6 21Z");
+    previewBtn.setAttribute("aria-label","Предпросмотр");
+    previewBtn.setAttribute("aria-pressed","false");
     previewBtn.title = 'Предпросмотр';
     clearInterval(playInterval);
     playInterval = null;
@@ -619,65 +709,39 @@ colorBtns.forEach(btn => {
 // меняются; чернила кадра перекрашиваются вместе с фоном (чёрное на белом
 // становится белым на чёрном).
 bgToggleBtn.addEventListener('click', async () => {
-    if (playing) return;
-    pushState();
+    if (playing || fileBusy || !initialized) return;
+    if (!editable()) return;
+    stopDrawing();
     const oldBg = currentBg();
     recolorInk(contrastColor(oldBg), oldBg);
-    markChanged();
-    frameBgs[currentFrameIndex] = contrastColor(oldBg);
-    saveCurrentFrame(true);
-    updateCurrentThumbnail();
+    saveCurrentFrame(contrastColor(oldBg));
     await drawOnionSkin();
 });
 
 // ========== Сохранение ==========
 
 saveBtn.addEventListener('click', async () => {
-    if (!initialized || fileBusy || saving) return;
+    if (!initialized || fileBusy) return;
     if (playing) { stopPreview(); await loadCurrentFrame(); }
-    saveCurrentFrame();
+    stopDrawing();
     // прошлая ошибка сохранения не должна висеть при новой попытке
-    if (!saving) {
-        saveError.classList.add('d-none');
-        saveProgress.classList.add('d-none');
-    }
-    saveModal.show();
+    saveError.classList.add("d-none");
+    saveProgress.classList.add("d-none");
+    dialog.showModal();
 });
 
-confirmSave?.addEventListener('click', () => {
-    if (fileBusy || !initialized) return;
-    let title = document.getElementById('modal-title').value.trim();
-    let fps = document.getElementById('modal-fps').value;
-    let tags = readTags();
-    let description = document.getElementById('modal-description').value.trim();
-    let fpsNum = Number(fps);
-
-    if (!title) {
-        alert('Введите название');
-        return;
-    }
-
-    // Проверка FPS
-    if (!Number.isInteger(fpsNum) || fpsNum < 1 || fpsNum > 30) {
-        alert('FPS должен быть целым числом от 1 до 30');
-        return;
-    }
-    document.getElementById('title-input').value = title;
-    document.getElementById('fps-input').value = fps;
-    document.getElementById('tags-input').value = JSON.stringify(tags);
-    document.getElementById('description-input').value = description;
-    frameBackgroundsInput.value = JSON.stringify(frameBgs);
-    return sendCartoon();
+confirmSave.addEventListener("click", () => {
+    if (fileBusy || !initialized || publication) return;
+    saveError.classList.add("d-none");
+    api.publish().then(() => dialog.close()).catch(error => {
+        if (error.name !== "AbortError")
+            failSave("Не удалось опубликовать мульт. Проверьте данные и соединение.");
+    });
 });
 
-// ========== Отправка мульта на сервер ==========
-// Фоновым запросом, без ухода со страницы: при любой ошибке (проверка
-// кадров, лимит частоты, таймаут хостинга, обрыв связи) нарисованное
-// остаётся в редакторе, а в окне сохранения - понятное сообщение.
-// Оболочка сайта предоставляет window.publishCartoon и сообщает прогресс загрузки.
-const saveProgress = document.getElementById('save-progress');
-const saveError = document.getElementById('save-error');
-let saving = false;
+const saveProgress = field('save-progress');
+const saveError = field('save-error');
+
 
 function setSaveProgress(text) {
     saveProgress.textContent = text;
@@ -685,146 +749,41 @@ function setSaveProgress(text) {
 }
 
 function failSave(text) {
-    saving = false;
-    if (confirmSave) confirmSave.disabled = false;
+    if (confirmSave) confirmSave.disabled = !project.complete;
     saveProgress.classList.add('d-none');
     saveError.textContent = text;
     saveError.classList.remove('d-none');
 }
 
-// A nonnegative reference selects a saved frame. -1, -2, ... select new PNGs.
-function publicationPlan(images, original) {
-    const known = new Map(original.map((src, index) => [src, index]));
-    const uploads = [];
-    const refs = images.map(src => {
-        if (!known.has(src)) known.set(src, -uploads.push(src));
-        return known.get(src);
-    });
-    return {refs, uploads};
-}
-
-async function publishFrames(form, images, transport, progress) {
-    const original = form.dataset.revision && typeof framesData !== "undefined" ? framesData : [];
-    const {refs, uploads} = publicationPlan(images, original);
-    const {batch} = await transport.begin(form);
-    if (!batch) throw new Error("Сайт не подтвердил начало загрузки.");
-    for (let i = 0; i < uploads.length; i++) {
-        const src = uploads[i];
-        if (!src.startsWith("data:image/png;base64,")) throw new Error("Некорректный кадр");
-        const bytes = Uint8Array.from(atob(src.slice(22)), c => c.charCodeAt(0));
-        const png = new Blob([bytes], {type:"image/png"});
-        const label = "Отправка PNG " + (i+1) + " из " + uploads.length;
-        for (let attempt = 1; ; attempt++) {
-            try {
-                progress(label);
-                const reply = await transport.part(form, batch, i, png,
-                    percent => progress(label + " · " + percent + "%"));
-                if (reply?.part !== i) throw new Error("Сайт не подтвердил приём кадра.");
-                break;
-            } catch (error) {
-                if (!error.retryable || attempt >= 3) throw error;
-                progress(label + " · повтор " + attempt);
-                await new Promise(resolve => setTimeout(resolve, 500 * attempt));
-            }
-        }
-    }
-    progress("Сайт проверяет мульт…");
-    return transport.finish(form, batch, refs);
-}
-
-async function publishLegacy(sent) {
-    let payload = new Blob([JSON.stringify(sent.images)], {type:"application/json"});
-    let encoding = "";
-    if (payload.size > 65536 && typeof CompressionStream === "function") {
-        payload = await new Response(payload.stream().pipeThrough(new CompressionStream("gzip"))).blob();
-        encoding = "gzip";
-    }
-    return window.publishCartoon(editorForm, payload, encoding, setSaveProgress);
-}
-
-async function sendCartoon() {
-    if (!editorForm || saving || fileBusy) return;
-    drafts.checkpoint(true);
-    saving = true;
-    confirmSave.disabled = true;
-    saveError.classList.add("d-none");
-    const sent = drafts.snapshot();
-    const fail = message => {
-        failSave(message);
-        setSaveProgress(field("draft-status").textContent);
-    };
-    try {
-        setSaveProgress("Подготовка кадров…");
-        const result = window.frameTransport && editorForm.dataset.uploadUrl
-            ? await publishFrames(editorForm, sent.images, window.frameTransport, setSaveProgress)
-            : await publishLegacy(sent);
-        if (!result?.redirect_url || result.verified_frames !== sent.images.length) {
-            return fail("Сайт не подтвердил сохранение всех кадров.");
-        }
-        if (!drafts.same(sent, drafts.snapshot())) {
-            fail("Мульт сохранён, но появились новые изменения.");
-            drafts.checkpoint();
-            return;
-        }
-        workspace.inert = true;
-        field("saveModal").inert = true;
-        await drafts.published();
-        formChanged = false;
-        setSaveProgress("Сохранено на сайте");
-        location.assign(result.redirect_url);
-    } catch (error) {
-        fail(error.message || "Не удалось отправить мульт. Попробуйте ещё раз.");
-    }
-}
-
-// ========== Отмена действия ==========
-
-let undoStack = [];
-const MAX_UNDO = 20; // ограничим глубину
-
-function pushState() {
-    // Сохраняем копии frames и их фонов (массивы строк)
-    const state = { frames: frames.slice(), bgs: frameBgs.slice() };
-    undoStack.push(state);
-    if (undoStack.length > MAX_UNDO) {
-        undoStack.shift();
-    }
-}
-
 // ========== Полноэкранный режим ==========
 
-let isFullscreen = false;
-
-function enterFullscreen() {
-    isFullscreen = true;
-    document.body.classList.add('editor-fullscreen');
-    if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(() => {});
+async function toggleFullscreen() {
+    try {
+        if (document.fullscreenElement === host)
+            await document.exitFullscreen();
+        else await host.requestFullscreen();
+    } catch {
+        if (fileStatus) fileStatus.textContent = "Полноэкранный режим недоступен";
+        emit("error", {code:"FULLSCREEN_FAILED", operation:"fullscreen"});
     }
 }
 
-function exitFullscreen() {
-    isFullscreen = false;
-    document.body.classList.remove('editor-fullscreen');
-    if (document.fullscreenElement) {
-        document.exitFullscreen().catch(() => {});
+root.addEventListener("keydown", (e) => {
+    if (!editable() || drawing) return;
+    if (e.composedPath().some(node => node.isContentEditable ||
+        ["INPUT","TEXTAREA","SELECT","DIALOG"].includes(node.tagName))) return;
+
+    if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
+        (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
+        e.preventDefault();
+        const to = project.index + (e.code === "ArrowLeft" ? -1 : 1);
+        if (project.move(project.current.frameId, to)) {
+            markChanged();
+            updateFramesUI();
+            framesStrip.querySelector(".current")?.scrollIntoView({block:"nearest", inline:"nearest"});
+        }
+        return;
     }
-}
-
-function toggleFullscreen() {
-    if (isFullscreen) exitFullscreen(); else enterFullscreen();
-}
-
-document.addEventListener('fullscreenchange', () => {
-    if (!document.fullscreenElement && isFullscreen) {
-        isFullscreen = false;
-        document.body.classList.remove('editor-fullscreen');
-    }
-});
-
-document.addEventListener('keydown', (e) => {
-    if (fileBusy || !initialized || saving || playing) return;
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
 
     // Клавиша F (полноэкранный режим)
     if (e.code === 'KeyF' && !e.ctrlKey && !e.metaKey) {
@@ -882,55 +841,24 @@ document.addEventListener('keydown', (e) => {
 });
 
 function undo() {
-    if (undoStack.length === 0) return;
-    const state = undoStack.pop(); // восстанавливаем предыдущее состояние
+    stopDrawing();
+    if (wanted !== null) selectPending(null);
+    if (!project.undo()) return;
     markChanged();
-    frames = state.frames.slice();
-    frameBgs = state.bgs.slice();
-    if (currentFrameIndex >= frames.length) currentFrameIndex = frames.length - 1;
-    loadCurrentFrame().then(() => {
-        drawOnionSkin();
-        updateCurrentThumbnail();
-        updateFramesUI(); // обновляем миниатюры и подсветку текущего кадра
-    });
+    showCurrent();
 }
 
-// ========== Добавление горячих клавиш C (копировать) и V (вставить) ==========
-
-// Переменная для скопированного кадра
-let copiedFrame = null;
-
 function copyFrame() {
-    if (currentFrameIndex < 0 || currentFrameIndex >= frames.length) return;
-    copiedFrame = { image: frames[currentFrameIndex], bg: currentBg() };
-    // Можно добавить визуальный фидбек (например, всплывающее сообщение или изменение цвета кнопки)
-    console.log('Кадр скопирован');
+    project.copy();
 }
 
 function pasteFrame() {
-    if (copiedFrame === null) {
-        alert('Сначала скопируйте кадр (клавиша C)');
+    if (!project.paste()) {
+        alert("Сначала скопируйте кадр (клавиша C)");
         return;
     }
-    if (currentFrameIndex < 0 || currentFrameIndex >= frames.length) return;
-    if (frames.length >= 5000) {
-        alert('Достигнут лимит кадров (5000). Нельзя вставить кадр.');
-        return;
-    }
-
-    // Сохраняем состояние для отмены
-    pushState();
-
-    // Заменяем текущий кадр скопированным (вместе с его фоном)
     markChanged();
-    frames[currentFrameIndex] = copiedFrame.image;
-    frameBgs[currentFrameIndex] = copiedFrame.bg;
-
-    // Перезагружаем интерфейс
-    loadCurrentFrame().then(() => {
-        drawOnionSkin();
-        updateCurrentThumbnail();
-    });
+    showCurrent();
 }
 
 // ========== Добавление горячих клавиш + и - для изменения размера кисти ==========
@@ -963,7 +891,7 @@ function changeBrushSize(direction) {
 
 // ========== Добавление предпросмотра размера кисти в виде круга под курсором ==========
 
-let cursorCanvas = document.getElementById('cursor-canvas');
+let cursorCanvas = field('cursor-canvas');
 let cursorCtx = cursorCanvas.getContext('2d');
 let lastMouseCoords = null; // последние координаты мыши для восстановления курсора
 
@@ -993,32 +921,52 @@ function drawCursor(x, y) {
 // Предупреждение при уходе со страницы
 let formChanged = false;
 
+let revision = 0;
 function markChanged() {
+    pristine = false;
     formChanged = true;
+    revision++;
+    drafts?.resume();
+    progress();
+    prioritize();
+    queueMicrotask(() => emit("change", {
+        dirty:formChanged, frameCount:project.length, currentFrame:project.index
+    }));
 }
 
-const editorForm = document.getElementById("editor-form");
 let drafts;
 for (const id of ["modal-title", "modal-description", "modal-fps", "modal-tags"]) {
-    document.getElementById(id).addEventListener("input", markChanged);
+    field(id).addEventListener("input", markChanged);
 }
 
 // Предупреждение перед уходом
-window.addEventListener('beforeunload', (e) => {
-    if (formChanged) {
+function warn(e) {
+    if (formChanged || drawing) {
         e.preventDefault();
         e.returnValue = 'Вы уверены, что хотите выйти? Весь текущий прогресс будет удалён.';
         return e.returnValue;
     }
-});
+}
 
 // ========== Локальный формат ==========
-const fileInput = document.getElementById('cartoon-file');
-const exportBtn = document.getElementById('export-file');
-const importBtn = document.getElementById('import-file');
-const fileStatus = document.getElementById('file-status');
-const workspace = document.querySelector('.editor-left');
-const field = id => document.getElementById(id);
+const fileInput = field('cartoon-file');
+const exportBtn = field('export-file');
+const importBtn = field('import-file');
+const fileStatus = field('file-status');
+const workspace = root.querySelector('.editor-left');
+
+if (fileInput) {
+    fileInput.accept = PpaaaaaFormat.EXTENSIONS.join(",");
+    const picker = field("file-extension");
+    if (picker) {
+        picker.textContent = "";
+        for (const extension of PpaaaaaFormat.EXTENSIONS) {
+            const option = document.createElement("option");
+            option.value = option.textContent = extension;
+            picker.appendChild(option);
+        }
+    }
+}
 let originalTags = [];
 function readTags() {
     const value=field('modal-tags').value;
@@ -1035,13 +983,15 @@ function metadata() {
     return {title:field('modal-title').value.trim(), description:field('modal-description').value.trim(),
         tags:readTags(),
         fps:Number(field('modal-fps').value), width:drawCanvas.width,height:drawCanvas.height,
-        frame_backgrounds:frameBgs.slice()};
+        frame_backgrounds:project.ordered().map(frame => frame.background)};
 }
 function busy(value, message='') {
     fileBusy = value;
-    workspace.inert = value;
-    if (exportBtn) exportBtn.disabled = value;
-    if (confirmSave) confirmSave.disabled = value;
+    workspace.inert = value || !initialized;
+    const unavailable = workspace.inert || !project.complete;
+    previewBtn.disabled = workspace.inert || (!loader && !project.complete);
+    exportBtn.disabled = unavailable;
+    confirmSave.disabled = unavailable || !!publication;
     if (fileStatus) fileStatus.textContent = message;
 }
 function resizeCanvases(width,height) {
@@ -1050,19 +1000,19 @@ function resizeCanvases(width,height) {
     }
     onionCanvas=null;
 }
-async function normalizedFrames(width,height) {
+async function normalizedFrames(width,height, images) {
     const canvas = document.createElement('canvas');
     canvas.width=width; canvas.height=height;
     const ctx=canvas.getContext('2d');
     const blobs=[];
     let size=0;
-    for (const src of frames) {
+    for (const src of images) {
         const img=await loadImage(src);
         let blob;
-        if (img.naturalWidth===width && img.naturalHeight===height) blob=PpaaaaaFormat.fromDataURL(src);
+        if (img.naturalWidth===width && img.naturalHeight===height) blob=await src;
         else {
             ctx.clearRect(0,0,width,height); ctx.drawImage(img,0,0,width,height);
-            blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+            blob=await AnimateFXFrames.encode(canvas);
         }
         if (!blob || (size+=blob.size)>PpaaaaaFormat.LIMITS.total) throw new Error('Мульт слишком большой');
         blobs.push(blob);
@@ -1072,52 +1022,363 @@ async function normalizedFrames(width,height) {
 importBtn?.addEventListener('click',()=>fileInput.click());
 fileInput?.addEventListener('change',async()=>{
     const file=fileInput.files[0]; fileInput.value='';
-    if(!file || fileBusy || saving || !initialized) return;
+    if(!file || fileBusy || !initialized) return;
     if(playing) { stopPreview(); await loadCurrentFrame(); }
-    const pixels=drawCtx.getImageData(0,0,drawCanvas.width,drawCanvas.height).data;
-    const hasDrawing=frames.length>1 || typeof framesData!=='undefined' ||
-        pixels.some((v,i)=>i%4===3 && v!==0);
-    if(hasDrawing && !confirm('Заменить текущий мульт? Нарисованные кадры будут удалены.')) return;
-    busy(true,'Проверка файла…');
-    try {
-        const {metadata:m,frames:blobs}=await PpaaaaaFormat.importFile(file);
-        const next=[];
-        for(const blob of blobs) next.push(await PpaaaaaFormat.toDataURL(blob));
-        await drafts.beforeImport();
-        resizeCanvases(m.width,m.height);
-        frames=next; frameBgs=m.frame_backgrounds.slice(); currentFrameIndex=0;
-        history=[]; undoStack=[]; copiedFrame=null; thumbCache.clear();
-        setMetadata(m);
-        await loadCurrentFrame(); await drawOnionSkin(); updateFramesUI(); pushState();
-        markChanged();
-        busy(false,'Файл открыт');
-        drafts.checkpoint();
-    }catch(error){busy(false,'Ошибка: '+error.message); alert(error.message);}
+    if (formChanged && !confirm("Заменить текущий мульт?")) return;
+    return api.importFile(file, {discardChanges:true}).catch(() => {});
 });
-exportBtn?.addEventListener('click',async()=>{
-    if(fileBusy || saving || !initialized) return;
-    busy(true,'Сохранение файла…');
+exportBtn.addEventListener("click", async () => {
+    if (fileBusy || publication || !initialized) return;
     try {
-        const m=metadata();
-        const extension=field("file-extension").value;
-        PpaaaaaFormat.validateMetadata({...m, format_version:PpaaaaaFormat.FORMAT,
-            editor:{name:'Animate FX',version:PpaaaaaFormat.VERSION},frame_count:frames.length});
-        const blobs=await normalizedFrames(m.width,m.height);
-        const archive=await PpaaaaaFormat.exportFile(m,blobs);
-        PpaaaaaFormat.download(archive,m.title,extension);
-        saveModal.hide();
-        if(!editorForm) formChanged=false;
-        busy(false,'Файл сохранён');
-    }catch(error){busy(false,'Ошибка: '+error.message); failSave(error.message);}
+        const extension = field("file-extension").value;
+        const title = metadata().title;
+        const archive = await api.exportFile();
+        PpaaaaaFormat.download(archive, title, extension);
+        dialog.close();
+    } catch { failSave("Проверьте название, FPS и размер мульта."); }
 });
-// Метаданные сохраняются при повторном открытии диалога.
-setMetadata({title:typeof currentCartoonTitle==='undefined'?'':currentCartoonTitle,
-    fps:typeof currentCartoonFps==='undefined'?10:currentCartoonFps,
-    tags:typeof currentCartoonTags==='undefined'?[]:currentCartoonTags,
-    description:typeof currentCartoonDescription==='undefined'?'':currentCartoonDescription});
-workspace.inert=true;
-initFrames().then(() => {
-    initialized = true;
-    drafts = createDrafts();
-    workspace.inert = false;
-}).catch(error => alert(error.message));
+
+// Editable state stays private to this instance. Snapshots contain immutable PNG strings.
+let loadController, publication, connected = false;
+let draftSource = null;
+let initialSource = null;
+const snapshot = () => {
+    const records = project.ordered().map(({frameId,image,background}) => ({
+        frameId, imageId:image.imageId, src:image.src, missing:image.missing, background
+    }));
+    return {records, images:records.map(f => f.src), meta:metadata(), index:project.index, source:draftSource};
+};
+const fault = code => Object.assign(new Error(code), {code});
+function report(operation, error, fallback) {
+    if (error?.name === "AbortError") return error;
+    const known = ["BUSY","FEATURE_DISABLED","UNSAVED_CHANGES","LIMIT_EXCEEDED",
+        "INVALID_SOURCE","FRAME_LOAD_FAILED","SOURCE_CHANGED","ACCESS_DENIED","UNSUPPORTED_FORMAT"];
+    const code = known.includes(error?.code) ? error.code : fallback;
+    emit("error", {code, operation});
+    if (fileStatus) fileStatus.textContent = {
+        UNSUPPORTED_FORMAT:"Версия формата файла не поддерживается.",
+        LIMIT_EXCEEDED:"Превышено ограничение проекта.",
+        UNSAVED_CHANGES:"Сначала сохраните текущий мульт.",
+        SOURCE_CHANGED:"Исходный мульт изменился.",
+        INVALID_FILE:"Ошибка открытия файла.",
+        PUBLISH_FAILED:"Не удалось подтвердить публикацию."
+    }[code] || "Не удалось выполнить операцию.";
+    return fault(code);
+}
+
+function configure() {
+    if (initialized && pristine && !drawing && !fileBusy && !publication &&
+        project.length === 1 && currentBg() !== config.defaultBackground) {
+        project.setBlankBackground(config.defaultBackground);
+        updateFramesUI();
+    }
+    const theme = config.appearance.theme;
+    root.querySelector(".afx").dataset.bsTheme = theme === "auto"
+        ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
+    const palette = field("palette");
+    palette.replaceChildren();
+    palette.hidden = !config.palette.length;
+    for (const color of config.palette) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "color-btn";
+        button.title = button.dataset.color = button.style.background = color;
+        button.setAttribute("aria-label", color);
+        button.addEventListener("click", () => selectColor(color));
+        palette.append(button);
+    }
+    colorBtns = root.querySelectorAll(".color-btn");
+    if (![...colorBtns].some(btn => btn.dataset.color === currentColor)) currentColor = inkBtn.dataset.color;
+    selectColor(currentColor);
+    importBtn.hidden = !config.features.importFile;
+    exportBtn.hidden = field("file-extension").hidden =
+        root.querySelector('label[for="file-extension"]').hidden = !config.features.exportFile;
+    confirmSave.hidden = !config.features.publish || !config.transport;
+    field("modal-fps").max = config.limits.maxFps;
+    if (initialized && !playing) drawOnionSkin();
+}
+
+async function restoreState({images,meta,index,records,source}, signal) {
+    const first = await loadImage(images[index]);
+    signal.throwIfAborted();
+    if (first.naturalWidth !== meta.width || first.naturalHeight !== meta.height) throw fault("INVALID_SOURCE");
+    draftSource = source;
+    const resume = source && initialSource && config.loadingMode === "progressive" &&
+        source.id === config.draftContext.project && source.revision === initialSource.revision &&
+        source.count === initialSource.frameCount && meta.width === initialSource.width &&
+        meta.height === initialSource.height && images.includes(null) && !loader?.stopped;
+    replaceState(images, meta, index, first, {draft:true, saved:records});
+    if (resume) {
+        loader = createLoader(initialSource);
+        loader.start(project.ordered());
+    }
+    markChanged();
+}
+
+function replaceState(images, meta, index, image, options) {
+    loader?.pause();
+    loader = null;
+    sourceOriginal = false;
+    announced = completed = false;
+    lastProgress = "";
+    loadErrors.replaceChildren();
+    selectPending(null);
+    pristine = false;
+    ++frameLoadGeneration;
+    ++thumbGeneration;
+    resizeCanvases(meta.width, meta.height);
+    project.reset(images, meta.frame_backgrounds, index, options);
+    displayedImage = project.current.image;
+    lastMouseCoords = null;
+    thumbCache.clear();
+    setMetadata(meta);
+    drawCtx.drawImage(image, 0, 0, meta.width, meta.height);
+    drawOnionSkin();
+    updateFramesUI();
+}
+
+async function openProject(input, options, local, initial = false) {
+    const operation = local ? "importFile" : "loadProject";
+    let controller, queue;
+    try {
+        if (publication || (fileBusy && !loadController)) throw fault("BUSY");
+        if (local && !config.features.importFile) throw fault("FEATURE_DISABLED");
+        stopDrawing();
+        if (formChanged && !options?.discardChanges) throw fault("UNSAVED_CHANGES");
+        if (playing) stopPreview();
+        loadController?.abort();
+        controller = loadController = new AbortController();
+        const {signal} = controller;
+        busy(true, "Проверка мульта…");
+        dialog.inert = true;
+        loader?.pause();
+        const resumable = !local && typeof input?.revision === "string" && input.revision.trim() &&
+            input.revision.length <= 256 && config.draftContext.project.length <= 256;
+        if (initial && resumable && config.loadingMode === "progressive") queue = createLoader(input);
+        const {meta, images} = await AnimateFXData.read(input, local, config.limits, signal, queue);
+        const first = await loadImage(images[0]);
+        signal.throwIfAborted();
+        if (initialized) {
+            await drafts.beforeImport(signal);
+            signal.throwIfAborted();
+        }
+        queue?.checkSource(signal);
+        initialSource = resumable ? input : null;
+        draftSource = initialSource ? {id:config.draftContext.project, revision:input.revision, count:images.length} : null;
+        replaceState(images, meta, 0, first, {editableOriginal:!local && input.editableOriginal === true});
+        initialized = true;
+        loader = queue ?? null;
+        sourceOriginal = !local && input.editableOriginal === true;
+        formChanged = false;
+        revision++;
+        busy(false, "Мульт открыт");
+        dialog.inert = false;
+        loadController = null;
+        // Also covers an explicit retry after a failed initial source.
+        if (host.isConnected) connect();
+        if (loader) loader.start(project.ordered());
+        announce();
+        if (local) emit("import", {frameCount:images.length});
+        emit("change", {dirty:false, frameCount:images.length, currentFrame:0});
+    } catch (error) {
+        if (controller?.signal.aborted) throw controller.signal.reason;
+        if (queue) {
+            loadErrors.replaceChildren();
+            const code = error?.code || "FRAME_LOAD_FAILED";
+            frameError(null, 0, code, code === "FRAME_LOAD_FAILED" ?
+                () => api.initial(input).catch(() => {}) : null);
+        }
+        throw report(operation, error, local ? "INVALID_FILE" : "INVALID_SOURCE");
+    } finally {
+        if (controller && controller === loadController) {
+            loadController = null;
+            busy(false, fileStatus.textContent);
+            dialog.inert = !initialized;
+            if (connected) loader?.resume();
+        }
+    }
+}
+
+function checkedSnapshot(overrides = {}) {
+    if (fileBusy) throw fault("BUSY");
+    if (!initialized) throw fault("INVALID_SOURCE");
+    stopDrawing();
+    if (!project.complete) throw fault("FRAME_LOAD_FAILED");
+    const sent = snapshot();
+    for (const key of ["title","description","tags"]) {
+        if (Object.hasOwn(overrides, key)) sent.meta[key] = structuredClone(overrides[key]);
+    }
+    if (sent.meta.fps > config.limits.maxFps || sent.images.length > config.limits.maxFrames)
+        throw fault("LIMIT_EXCEEDED");
+    PpaaaaaFormat.validateMetadata({...sent.meta, format_version:PpaaaaaFormat.FORMAT_VERSION,
+        editor:AFX_EDITOR, frame_count:sent.images.length}, AFX_EDITOR.version);
+    return sent;
+}
+
+async function exportFile(options) {
+    try {
+        if (!config.features.exportFile) throw fault("FEATURE_DISABLED");
+        const {meta,images} = checkedSnapshot(options?.metadata);
+        const blobs = await normalizedFrames(meta.width, meta.height, images);
+        const archive = await PpaaaaaFormat.exportFile(meta, blobs, AFX_EDITOR);
+        emit("export", {frameCount:images.length});
+        return archive;
+    } catch (error) { throw report("exportFile", error, "INVALID_FILE"); }
+}
+
+async function publish() {
+    let controller;
+    try {
+        if (publication) throw fault("BUSY");
+        if (!config.features.publish || !config.transport) throw fault("FEATURE_DISABLED");
+        const sent = checkedSnapshot();
+        const state = revision;
+        const plan = project.encodedPlan(AnimateFXFrames.match);
+        controller = publication = new AbortController();
+        const {signal} = controller;
+        confirmSave.disabled = true;
+        drafts.checkpoint(true);
+        const frameCount = sent.images.length;
+        emit("publish-start", {frameCount});
+        const result = await AnimateFXData.send(config.transport, sent.meta, await plan, signal, detail => {
+            if (publication !== controller || signal.aborted) return;
+            setSaveProgress("PNG " + (detail.index + 1) + " / " + detail.total + " · " + detail.percent + "%");
+            emit("publish-progress", detail);
+        });
+        signal.throwIfAborted();
+        if (state === revision && drafts.same(sent, snapshot()) && !drawing) {
+            await drafts.published();
+            signal.throwIfAborted();
+            if (state === revision && !drawing) formChanged = false;
+        }
+        if (formChanged || drawing) {
+            stopDrawing();
+            drafts.resume();
+            drafts.checkpoint(true);
+        }
+        publication = null;
+        confirmSave.disabled = false;
+        saveProgress.classList.add("d-none");
+        emit("publish-complete", {...result, dirty:formChanged});
+        return result;
+    } catch (error) {
+        if (controller?.signal.aborted) throw controller.signal.reason;
+        throw report("publish", error, "PUBLISH_FAILED");
+    } finally {
+        if (controller && publication === controller) {
+            publication = null;
+            confirmSave.disabled = false;
+            saveProgress.classList.add("d-none");
+        }
+    }
+}
+
+let refreshOnConnect = false;
+function connect() {
+    if (connected || !initialized) return;
+    connected = true;
+    loader?.resume();
+    if (refreshOnConnect) {
+        updateFramesUI();
+        refreshOnConnect = false;
+    }
+    window.addEventListener("beforeunload", warn);
+    window.addEventListener("pagehide", api.stopPreview);
+    drafts.connect();
+}
+
+function disconnect() {
+    refreshOnConnect = initialized;
+    connected = false;
+    loader?.pause();
+    window.removeEventListener("beforeunload", warn);
+    window.removeEventListener("pagehide", api.stopPreview);
+    loadController?.abort();
+    publication?.abort();
+    if (playing) stopPreview();
+    ++thumbGeneration;
+    thumbCache.clear();
+    drafts.disconnect();
+    if (dialog.open) dialog.close();
+}
+
+function requireProject(operation) {
+    if (fileBusy) throw report(operation, fault("BUSY"));
+    if (!initialized) throw report(operation, fault("INVALID_SOURCE"));
+}
+
+const api = {
+    connect, disconnect, configure, exportFile, publish, announce,
+    initial:input => openProject(input, {}, false, true),
+    importFile:(file, options) => openProject(file, options, true),
+    loadProject:(source, options) => openProject(source, options, false),
+    get dirty() { return formChanged || drawing; },
+    get loading() { return fileBusy || !!loader?.active; },
+    get editable() { return editable(); },
+    get loadedFrameCount() { return project.loadedCount; },
+    get projectComplete() { return initialized && project.complete; },
+    get draftComplete() { return drafts.complete; },
+    get publishing() { return !!publication; },
+    get currentFrame() { return project.index; },
+    get frameCount() { return project.length; },
+    get fps() { return initialized ? Number(field("modal-fps").value) : 0; },
+    addFrame() {
+        requireProject("addFrame");
+        if (project.length >= config.limits.maxFrames) throw report("addFrame", fault("LIMIT_EXCEEDED"));
+        if (playing) throw report("addFrame", fault("BUSY"));
+        stopDrawing();
+        addFrameBtn.click();
+    },
+    undo() {
+        requireProject("undo");
+        if (playing) throw report("undo", fault("BUSY"));
+        stopDrawing();
+        undo();
+    },
+    preview() {
+        requireProject("preview");
+        if (!project.complete && !loader) throw report("preview", fault("FRAME_LOAD_FAILED"));
+        if (!playing) { stopDrawing(); startPreview(); }
+    },
+    stopPreview() { if (playing) stopPreview(); },
+};
+
+setMetadata({title:"", fps:Math.min(10,config.limits.maxFps), tags:[], description:""});
+workspace.inert = true;
+configure();
+async function recoverMissing(signal) {
+    const source = initialSource;
+    const origin = draftSource;
+    const matches = () => origin && source && source === initialSource && origin === draftSource &&
+        origin.id === config.draftContext.project && source.revision === origin.revision &&
+        source.frameCount === origin.count && source.width === drawCanvas.width && source.height === drawCanvas.height;
+    const meta = metadata();
+    for (const frame of project.ordered()) {
+        if (frame.image.src !== null) continue;
+        signal.throwIfAborted();
+        if (!matches()) throw fault("SOURCE_CHANGED");
+        const {image,background} = await source.getFrame(frame.image.missing, signal);
+        if (!["#000000","#ffffff"].includes(background)) throw fault("FRAME_LOAD_FAILED");
+        await AnimateFXDraftStore.validateImage(image, meta);
+        signal.throwIfAborted();
+        if (!matches()) throw fault("SOURCE_CHANGED");
+        if (project.fillMissing(frame, image, background)) {
+            updateFramesUI();
+            markChanged();
+            if (project.complete && !fileBusy) busy(false);
+        }
+    }
+}
+
+drafts = createDrafts({
+    recoverMissing, automatic:() => !!loader, restored:announce,
+    field, context:config.draftContext, snapshot, restoreState, busy, stopDrawing,
+    dirty:() => formChanged, blocked:() => fileBusy || !!publication,
+    drawing:() => drawing, limits:() => config.limits
+});
+updateSizeButtons();
+updateToolUI();
+// The first successful load owns the canvas, timeline and draft session.
+api.started = config.project ? Promise.resolve() : initBlankProject();
+return api;
+}

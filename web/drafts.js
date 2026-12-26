@@ -1,220 +1,523 @@
-function createDrafts() {
-    "use strict";
+"use strict";
+
+// Storage IDs belong to one draft. Server publication never trusts these records.
+const AnimateFXDraftStore = (() => {
+    const stores = ["projects", "frames", "images"];
+    const unique = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
+    const range = id => IDBKeyRange.bound([id], [id, []], false, true);
+    const validId = n => Number.isSafeInteger(n) && n > 0 && n < 2 ** 48;
+    function check(ok) {
+        if (!ok) throw new Error("Повреждённый или устаревший черновик");
+    }
+
+    function open(legacy = false) {
+        return new Promise((resolve, reject) => {
+            const req = indexedDB.open(legacy ? "cartoon-drafts" : "cartoon-drafts-v2", 1);
+            let blocked = false;
+            req.onupgradeneeded = () => {
+                const db = req.result;
+                const list = db.createObjectStore(legacy ? "list" : "projects", {keyPath:"id"});
+                list.createIndex("scope", "scope");
+                if (legacy) db.createObjectStore("data");
+                else {
+                    db.createObjectStore("frames");
+                    db.createObjectStore("images");
+                }
+            };
+            req.onsuccess = () => {
+                const db = req.result;
+                db.onversionchange = () => db.close();
+                if (blocked) db.close();
+                else resolve(db);
+            };
+            req.onerror = req.onblocked = () => {
+                blocked = true;
+                reject(new Error("IndexedDB"));
+            };
+        });
+    }
+
+    function read(req) {
+        return new Promise((resolve, reject) => {
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
+    }
+
+    function list(db, scope, legacy = false) {
+        const name = legacy ? "list" : "projects";
+        return read(db.transaction(name).objectStore(name).index("scope").getAll(scope));
+    }
+
+    function identity(item) {
+        return JSON.stringify([item.scope, item.id, item.version]);
+    }
+
+    function metadata(item, limits) {
+        const {meta, count} = item;
+        check(typeof item.id === "string" && item.id && typeof item.version === "string" && item.version);
+        check(count <= limits.maxFrames && meta.fps <= limits.maxFps);
+        PpaaaaaFormat.validateMetadata({...meta, title:meta.title === "" ? "Мульт" : meta.title,
+            editor:AFX_EDITOR, format_version:PpaaaaaFormat.FORMAT_VERSION, frame_count:count}, AFX_EDITOR.version);
+    }
+
+    async function validateImage(blob, meta) {
+        check(blob instanceof Blob && blob.type === "image/png" && blob.size <= PpaaaaaFormat.LIMITS.frame);
+        // Use the codec's full PNG checks (including CRC and decoded size) one frame at a time.
+        await PpaaaaaFormat.exportFile({...meta, title:meta.title || "Мульт",
+            frame_backgrounds:["#ffffff"]}, [blob], AFX_EDITOR);
+        const bitmap = await createImageBitmap(blob);
+        bitmap.close();
+    }
+
+    function validSource(source) {
+        return source && [source.id, source.revision].every(value =>
+            typeof value === "string" && value.length > 0 && value.length <= 256) &&
+            validId(source.count) && source.count <= PpaaaaaFormat.LIMITS.count;
+    }
+
+    async function load(db, item, scope, limits, signal, legacy = false) {
+        check(item.scope === scope);
+        metadata(item, limits);
+        const bound = item.count + 1;
+        const tx = db.transaction(legacy ? ["list","data"] : stores);
+        const frames = tx.objectStore(legacy ? "data" : "frames");
+        const keys = range(item.id);
+        const [row, ids, values, imageIds, blobs] = await Promise.all([
+            read(tx.objectStore(legacy ? "list" : "projects").get(item.id)),
+            read(frames.getAllKeys(keys, bound)), read(frames.getAll(keys, bound)),
+            ...(legacy ? [] : [read(tx.objectStore("images").getAllKeys(keys, bound)),
+                read(tx.objectStore("images").getAll(keys, bound))])
+        ]);
+        signal.throwIfAborted();
+        check(row?.scope === scope && row.version === item.version && row.count === values.length);
+        metadata(row, limits);
+        const {count, meta} = row;
+        let records, index;
+        if (legacy) {
+            check(Number.isInteger(row.index) && row.index >= 0 && row.index < count);
+            index = row.index;
+            records = values.map((url, i) => {
+                check(ids[i].length === 2 && ids[i][1] === i);
+                return {frameId:i+1, imageId:i+1, src:PpaaaaaFormat.fromDataURL(url)};
+            });
+        } else {
+            check(!row.source || validSource(row.source));
+            check(Array.isArray(row.order) && row.order.length === count && new Set(row.order).size === count);
+            const byId = new Map(values.map((frame,i) => {
+                check(ids[i].length === 2 && ids[i][1] === frame.frameId && validId(frame.frameId));
+                return [frame.frameId,frame];
+            }));
+            const images = new Map(blobs.map((blob,i) => {
+                check(imageIds[i].length === 2 && validId(imageIds[i][1]) && blob instanceof Blob);
+                return [imageIds[i][1],blob];
+            }));
+            index = row.order.indexOf(row.active);
+            records = row.order.map((id,i) => {
+                const f = byId.get(id);
+                check(f && f.background === meta.frame_backgrounds[i]);
+                if (f.imageId === null) {
+                    check(validSource(row.source) && Number.isInteger(f.missing) &&
+                        f.missing >= 0 && f.missing < row.source.count);
+                    return {...f, src:null};
+                }
+                check(validId(f.imageId) && images.has(f.imageId));
+                return {...f, src:images.get(f.imageId)};
+            });
+            check(records[index]?.src && row.complete === records.every(f => f.src !== null));
+            check(new Set(records.filter(f => f.src).map(f => f.imageId)).size === images.size);
+        }
+        let total = 0;
+        const seen = new Set();
+        for (const {src} of records) {
+            if (!src) continue;
+            check((total += src.size) <= PpaaaaaFormat.LIMITS.total);
+            if (!seen.has(src)) {
+                signal.throwIfAborted();
+                await validateImage(src, meta);
+                seen.add(src);
+            }
+        }
+        signal.throwIfAborted();
+        return {row, records, images:records.map(f => f.src), index, meta,
+            source:legacy ? null : row.source};
+    }
+
+    // Only synchronously enqueue writes inside the IDB callback. A quota error
+    // aborts all stores, and the caller advances its version only on complete.
+    function change(db, id, update, signal) {
+        return new Promise((resolve, reject) => {
+            signal?.throwIfAborted();
+            const tx = db.transaction(stores, "readwrite");
+            const abort = () => { try { tx.abort(); } catch {} };
+            signal?.addEventListener("abort", abort, {once:true});
+            const projects = tx.objectStore("projects");
+            const get = projects.get(id);
+            let result;
+            get.onsuccess = () => {
+                try {
+                    result = update(get.result, projects, tx.objectStore("frames"), tx.objectStore("images"));
+                } catch { abort(); }
+            };
+            tx.onabort = tx.oncomplete = event => {
+                signal?.removeEventListener("abort", abort);
+                if (event.type === "complete") resolve(result);
+                else reject(tx.error || new Error("Запись прервана"));
+            };
+        });
+    }
+
+    async function save(db, scope, next, previous, limits, migration, signal) {
+        const {records, meta, index, source} = next;
+        const count = records.length;
+        const id = previous?.row.id ?? (migration ? identity(migration) : unique());
+        check(records[index]?.src && (!source || validSource(source)));
+        const row = {scope, id, version:unique(), count, meta, time:Date.now(),
+            order:records.map(f => f.frameId), active:records[index].frameId,
+            complete:records.every(f => f.src !== null),
+            source:source ? {id:source.id, revision:source.revision, count:source.count} : null,
+            legacy:migration ?? previous?.row.legacy, verified:!migration};
+        metadata(row, limits);
+        check(row.order.every(validId) && new Set(row.order).size === count);
+        check(row.complete || validSource(source));
+        const before = new Map(previous?.records.map(f => [f.frameId,f]));
+        const oldImages = new Set(previous?.records.map(f => f.imageId));
+        const images = new Map();
+        let size = 0;
+        for (const f of records) {
+            if (f.src === null) {
+                check(f.imageId === null && Number.isInteger(f.missing) && f.missing >= 0 && f.missing < source.count);
+                continue;
+            }
+            check(validId(f.imageId));
+            const blob = await f.src;
+            check(blob instanceof Blob && blob.type === "image/png" && blob.size <= PpaaaaaFormat.LIMITS.frame &&
+                (size += blob.size) <= PpaaaaaFormat.LIMITS.total);
+            check(!images.has(f.imageId) || images.get(f.imageId) === blob);
+            images.set(f.imageId, blob);
+        }
+        const result = await change(db, id, (current, projects, frames, data) => {
+            if (migration && current) {
+                check(current.scope === scope && identity(current.legacy) === id);
+                return current;
+            }
+            if (current?.version !== previous?.row.version || (current && current.scope !== scope)) return null;
+            records.forEach(({frameId,imageId,missing}, i) => {
+                const background = meta.frame_backgrounds[i];
+                const old = before.get(frameId);
+                if (!old || old.imageId !== imageId || old.background !== background || old.missing !== missing)
+                    frames.put({frameId,imageId,missing,background}, [id,frameId]);
+                before.delete(frameId);
+            });
+            for (const frameId of before.keys()) frames.delete([id,frameId]);
+            for (const [imageId,blob] of images) {
+                if (!oldImages.delete(imageId)) data.put(blob, [id,imageId]);
+            }
+            for (const imageId of oldImages) if (imageId !== null) data.delete([id,imageId]);
+            projects.put(row);
+            return row;
+        }, signal);
+        if (!result) return save(db, scope, next, null, limits, null, signal);
+        return result;
+    }
+
+    async function migrate(db, scope, old, limits, signal) {
+        const {id,version} = old.row;
+        const row = await save(db, scope, old, null, limits, {id,version,scope}, signal);
+        const copy = await load(db, row, scope, limits, signal);
+        if (!row.verified) {
+            check(copy.index === old.index && JSON.stringify(copy.meta) === JSON.stringify(old.meta));
+            for (const [i,src] of old.images.entries()) {
+                signal.throwIfAborted();
+                check(await AnimateFXFrames.match(src, [[copy.images[i],0]]) === 0);
+            }
+            await change(db, row.id, (current, projects) => {
+                check(current?.version === row.version && current.scope === scope);
+                projects.put({...current, verified:true});
+            }, signal);
+        }
+        return copy;
+    }
+
+    function remove(db, scope, item) {
+        return change(db, item.id, (row, projects, frames, images) => {
+            check(row?.scope === scope && row.version === item.version);
+            projects.delete(item.id);
+            frames.delete(range(item.id));
+            images.delete(range(item.id));
+        });
+    }
+    return {open, list, identity, load, save, migrate, remove, validateImage};
+})();
+
+function createDrafts({automatic, restored, recoverMissing, field, context, snapshot, restoreState, busy, blocked, dirty, stopDrawing, drawing, limits}) {
     const status = field("draft-status");
     const picker = field("draft-picker");
-    const {owner, project} = status.dataset;
+    const {owner, project} = context ?? status.dataset;
     const scope = owner + "/" + project;
-    const unique = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
-    let id = unique(), version = null, previous, db, finished = false;
-    const stores = ["list", "data"];
-
-    function frameRange(key) {
-        return IDBKeyRange.bound([key, 0], [key, 5000]);
-    }
-
-    function openDatabase() {
-        return new Promise((resolve, reject) => {
-            const request = indexedDB.open("cartoon-drafts", 1);
-            request.onupgradeneeded = () => {
-                const list = request.result.createObjectStore("list", {keyPath: "id"});
-                list.createIndex("scope", "scope");
-                request.result.createObjectStore("data");
-            };
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = request.onblocked = () => reject(new Error("IndexedDB"));
-        });
-    }
-
-    function read(request) {
-        return new Promise((resolve, reject) => {
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(request.error);
-        });
-    }
+    const store = AnimateFXDraftStore;
+    const retry = field("draft-retry");
+    const fetchButton = field("draft-fetch");
+    const warning = field("draft-warning");
+    let previous, deferred, db, legacy, finished = false, recovering = false;
+    let pending = Promise.resolve(), queued;
+    let session, timer, offered = false;
 
     function localError() {
-        status.textContent = "Не удалось сохранить в браузере. Не закрывайте вкладку до сохранения на сайте.";
-    }
-
-    function snapshot() {
-        return {images: frames.slice(), meta: metadata(), index: currentFrameIndex};
+        status.textContent = "Не удалось сохранить в браузере. Проверьте свободное место и не закрывайте вкладку.";
+        retry.hidden = false;
     }
 
     function same(a, b) {
-        return a && a.images.length === b.images.length &&
-            a.images.every((src, i) => src === b.images[i]) &&
+        return a && a.records.length === b.records.length &&
+            a.records.every((f, i) => f.frameId === b.records[i].frameId && f.src === b.records[i].src) &&
             JSON.stringify(a.meta) === JSON.stringify(b.meta);
     }
 
-    let pending = Promise.resolve();
-    function checkpoint(force = false) {
-        if (!initialized || finished || (!force && (fileBusy || saving))) return;
-        const next = snapshot();
-        if (!force && same(previous, next)) return;
-        formChanged = true;
-        if (!db) return;
-        const revision = unique();
-        const expected = version;
-        const before = previous;
-        version = revision;
-        previous = next;
-        status.textContent = "Сохраняем в браузере…";
-        try {
-            const tx = db.transaction(stores, "readwrite");
-            const list = tx.objectStore("list");
-            const check = list.get(id);
-            check.onsuccess = () => {
-                // A second tab may have continued the same draft.
-                const incremental = check.result && check.result.version === expected;
-                if (check.result && !incremental) id = unique();
-                const data = tx.objectStore("data");
-                next.images.forEach((src, i) => {
-                    if (!incremental || src !== before.images[i]) data.put(src, [id, i]);
-                });
-                if (incremental && next.images.length < check.result.count) {
-                    data.delete(IDBKeyRange.bound([id, next.images.length], [id, 5000]));
-                }
-                list.put({id, scope, version: revision, time: Date.now(),
-                    meta: next.meta, index: next.index, count: next.images.length});
-            };
-            pending = new Promise(resolve => {
-                tx.addEventListener("complete", resolve);
-                tx.addEventListener("abort", resolve);
-            });
-            tx.oncomplete = () => {
-                if (version === revision && !finished) status.textContent = "Сохранено в браузере";
-            };
-            tx.onabort = localError;
-        } catch {
-            localError();
-        }
+    function confirmed(next) {
+        retry.hidden = true;
+        status.textContent = next.images.includes(null)
+            ? "Правки сохранены. Для полного восстановления потребуется интернет."
+            : "Сохранено в браузере";
     }
 
-    function remove(item) {
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(stores, "readwrite");
-            const list = tx.objectStore("list");
-            const request = list.get(item.id);
-            request.onsuccess = () => {
-                if (request.result?.version !== item.version) return;
-                list.delete(item.id);
-                tx.objectStore("data").delete(frameRange(item.id));
-            };
-            tx.oncomplete = resolve;
-            tx.onabort = reject;
+    function checkpoint(force = false) {
+        if (!db || finished || drawing() || (!force && (blocked() || !dirty()))) return;
+        const next = snapshot();
+        const matches = saved => saved?.index === next.index && same(saved, next);
+        if (matches(queued)) return;
+        if (!queued && matches(previous)) {
+            if (previous.row) confirmed(next);
+            return;
+        }
+        queued = next;
+        const handle = db;
+        status.textContent = "Сохраняем в браузере…";
+        pending = pending.then(async () => {
+            const row = await store.save(handle, scope, next, previous?.row ? previous : null, limits());
+            previous = {...next,row};
+            deferred = null;
+            if (queued === next && !finished && !drawing() && same(next, snapshot())) confirmed(next);
+        }).catch(localError).finally(() => {
+            if (queued === next) queued = null;
         });
     }
 
-    async function restore(item) {
-        busy(true);
+    function partialNotice(next) {
+        fetchButton.hidden = automatic() || !next.images.includes(null);
+        warning.textContent = fetchButton.hidden ? "" :
+            "Доступны только загруженные кадры. До восстановления пропусков просмотр, экспорт и публикация недоступны.";
+    }
+
+    async function recover() {
+        if (recovering || fetchButton.hidden || blocked() || drawing()) return;
+        const {signal} = session;
+        recovering = fetchButton.disabled = true;
         try {
-            const tx = db.transaction(stores);
-            const [current, images] = await Promise.all([
-                read(tx.objectStore("list").get(item.id)),
-                read(tx.objectStore("data").getAll(frameRange(item.id)))
-            ]);
-            const {meta, index, count} = current;
-            if (count !== images.length) throw new Error();
-            if (!images.length || images.length > 5000 ||
-                !images.every(src => typeof src === "string" && src.startsWith("data:image/png;base64,")) ||
-                !Number.isInteger(meta.width) || !Number.isInteger(meta.height) ||
-                meta.width < 1 || meta.width > 3000 || meta.height < 1 || meta.height > 2000 ||
-                meta.frame_backgrounds.length !== images.length) throw new Error();
-            await loadImage(images[index]);
-            resizeCanvases(meta.width, meta.height);
-            frames = images;
-            frameBgs = meta.frame_backgrounds;
-            currentFrameIndex = index;
-            history = [];
-            undoStack = [];
-            copiedFrame = null;
-            thumbCache.clear();
-            setMetadata(meta);
-            await loadCurrentFrame();
-            await drawOnionSkin();
-            updateFramesUI();
-            pushState();
-            id = item.id;
-            version = current.version;
-            previous = snapshot();
-            formChanged = true;
-            status.textContent = "Черновик восстановлен";
+            await recoverMissing(signal);
+            signal.throwIfAborted();
+            partialNotice(snapshot());
+        } catch (error) {
+            if (!signal.aborted) warning.textContent = error.code === "SOURCE_CHANGED"
+                ? "Ревизия исходника недоступна. Черновик сохранён отдельно. Откройте нужную версию или перенесите свои рисунки в новый проект, если это разрешено."
+                : "Не удалось загрузить кадры. Проверьте связь и доступ к исходнику.";
+        } finally {
+            recovering = fetchButton.disabled = false;
+            if (!signal.aborted) checkpoint();
+        }
+    }
+    fetchButton.onclick = recover;
+    retry.onclick = () => {
+        if (blocked() || drawing()) return;
+        if (db && deferred && same(previous, snapshot())) {
+            restore({...deferred, old:true}, false);
+        } else if (db) checkpoint(true);
+        else {
+            disconnect();
+            connect();
+        }
+    };
+
+    async function restore(item, backup) {
+        const {signal} = session;
+        busy(true);
+        picker.inert = true;
+        try {
+            await pending;
+            signal.throwIfAborted();
+            let saved = await store.load(item.old ? legacy : db, item, scope, limits(), signal, item.old);
+            let detached = !!item.old;
+            if (item.old && db && !backup) {
+                try {
+                    saved = await store.migrate(db, scope, saved, limits(), signal);
+                    detached = false;
+                } catch {
+                    signal.throwIfAborted();
+                    localError();
+                }
+            }
+            await restoreState(saved, signal);
+            deferred = detached && !backup ? item : null;
+            previous = {...snapshot(), row:detached ? null : saved.row};
+            retry.hidden = true;
+            partialNotice(previous);
+            if (detached && !backup) {
+                status.textContent = "Копия не перенесена. Исходник сохранён. Проверьте свободное место.";
+                retry.hidden = false;
+            } else status.textContent = backup ? "Открыта резервная копия" : "Черновик восстановлен";
             picker.close();
         } catch {
-            alert("Не удалось открыть черновик. Он остался в браузере.");
+            if (!signal.aborted) {
+                alert("Не удалось открыть черновик. Он остался в браузере.");
+                if (picker.open) await offer(signal).catch(localError);
+            }
         } finally {
+            picker.inert = false;
             busy(false);
+            if (!signal.aborted) restored();
         }
     }
 
-    function offer(items) {
+    async function offer(signal) {
+        const [modern, old] = await Promise.all([
+            db ? store.list(db, scope) : [], legacy ? store.list(legacy, scope, true) : []
+        ]);
+        if (signal.aborted || dirty() || blocked() || finished || previous) return;
+        const items = modern.filter(row => row.verified === true).map(row => ({...row,old:false}));
+        const migrated = new Set(items.filter(row => row.legacy).map(row => store.identity(row.legacy)));
+        const backups = [];
+        for (const row of old) {
+            (migrated.has(store.identity(row)) ? backups : items).push({...row,old:true});
+        }
         const list = field("draft-list");
-        for (const item of items.sort((a, b) => b.time - a.time)) {
+        list.replaceChildren();
+        const append = (parent, item, backup = false) => {
             const row = document.createElement("p");
             const open = document.createElement("button");
             open.className = "btn btn-primary me-2";
-            open.textContent = (item.meta.title || "Без названия") + " · кадров " + item.count +
-                " · " + new Date(item.time).toLocaleString();
-            open.onclick = () => { if (!fileBusy) restore(item); };
-            const discard = document.createElement("button");
-            discard.className = "btn btn-outline-danger";
-            discard.textContent = "Удалить";
-            discard.onclick = async () => {
-                if (fileBusy || !confirm("Удалить этот черновик из браузера?")) return;
-                try {
-                    await remove(item);
-                    row.remove();
-                    if (!list.children.length) picker.close();
-                } catch { alert("Не удалось удалить черновик"); }
-            };
-            row.append(open, discard);
-            list.append(row);
+            open.textContent = (item.meta?.title || "Без названия") + " · кадров " + item.count +
+                " · " + new Date(item.time).toLocaleString() +
+                (item.old ? " · старая копия" : item.complete ? "" : " · нужен исходник");
+            open.onclick = () => { if (!blocked()) restore(item, backup); };
+            row.append(open);
+            if (!item.old) {
+                const discard = document.createElement("button");
+                discard.className = "btn btn-outline-danger";
+                discard.textContent = "Удалить";
+                discard.onclick = async () => {
+                    if (blocked() || !confirm("Удалить этот черновик из браузера?")) return;
+                    try {
+                        await store.remove(db, scope, item);
+                        await offer(signal);
+                    } catch { alert("Не удалось удалить черновик. Обновите список."); }
+                };
+                row.append(discard);
+            }
+            parent.append(row);
+        };
+        items.sort((a,b) => b.time - a.time).forEach(item => append(list, item));
+        if (backups.length) {
+            const details = document.createElement("details");
+            const label = document.createElement("summary");
+            label.textContent = "Показать резервные копии";
+            details.append(label);
+            backups.forEach(item => append(details, item, true));
+            list.append(details);
         }
-        if (items.length) picker.showModal();
+        if (!items.length && !backups.length) picker.close();
+        else if (!picker.open) picker.showModal();
     }
 
-    async function start() {
-        previous = snapshot();
-        try {
-            db = await openDatabase();
-            const list = db.transaction("list").objectStore("list");
-            const items = await read(list.index("scope").getAll(scope));
-            if (!saving && !version && same(previous, snapshot())) offer(items);
-        } catch { localError(); }
-    }
-
-    start();
-    // Includes undo, paste and asynchronous imports without serializing PNGs on each stroke.
-    setInterval(() => { if (previous && !drawing) checkpoint(); }, 500);
     function flush() {
-        if (drawing) stopDrawing();
-        if (previous) checkpoint();
+        stopDrawing();
+        if (dirty()) checkpoint(true);
     }
-    window.addEventListener("mouseup", () => { if (drawing) stopDrawing(); });
-    window.addEventListener("blur", flush);
-    window.addEventListener("pageshow", event => {
-        if (event.persisted && finished) location.reload();
-    });
-    window.addEventListener("pagehide", flush);
-    window.addEventListener("beforeunload", flush, true);
-    document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
+
+    async function connect() {
+        if (session && !session.signal.aborted) return;
+        session = new AbortController();
+        const {signal} = session;
+        const listener = {signal};
+        window.addEventListener("online", recover, listener);
+        window.addEventListener("mouseup", stopDrawing, listener);
+        window.addEventListener("blur", flush, listener);
+        window.addEventListener("pagehide", event => {
+            flush();
+            if (event.persisted) {
+                clearInterval(timer);
+                closeAfterSave();
+                db = null;
+            }
+        }, listener);
+        window.addEventListener("pageshow", event => {
+            if (event.persisted) {
+                session.abort();
+                connect();
+            }
+        }, listener);
+        window.addEventListener("beforeunload", flush, {signal, capture:true});
+        document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); }, listener);
+        timer = setInterval(() => { if (!drawing()) checkpoint(); }, 500);
+        try {
+            const [handle, old] = await Promise.all([store.open().catch(() => null), store.open(true).catch(() => null)]);
+            if (signal.aborted) { handle?.close(); old?.close(); return; }
+            db = handle;
+            legacy = old;
+            if (!db) localError();
+            if (!legacy) warning.textContent = "Старые черновики временно недоступны.";
+            if (db && deferred && same(previous, snapshot())) await restore(deferred, false);
+            else if (dirty()) checkpoint();
+            else if (!offered && !picker.open) await offer(signal);
+            offered = true;
+        } catch { if (!signal.aborted) localError(); }
+    }
+
+    function closeAfterSave() {
+        const handle = db;
+        legacy?.close();
+        legacy = null;
+        if (handle) pending.then(() => handle.close());
+    }
+
+    function disconnect() {
+        flush();
+        session?.abort();
+        clearInterval(timer);
+        closeAfterSave();
+        db = null;
+        if (picker.open) picker.close();
+    }
 
     async function published() {
         finished = true;
         await pending;
-        if (db && version) {
-            try { await remove({id, version}); }
+        if (finished && db && previous?.row && same(previous, snapshot())) {
+            try { await store.remove(db, scope, previous.row); previous = null; }
             catch { status.textContent = "Не удалось удалить локальную копию"; }
         }
     }
 
-    async function beforeImport() {
-        if (formChanged || !same(previous, snapshot())) checkpoint(true);
+    async function beforeImport(signal) {
+        if (dirty()) checkpoint(true);
         await pending;
-        id = unique();
-        version = null;
-        previous = null;
+        signal?.throwIfAborted();
+        fetchButton.hidden = retry.hidden = true;
+        warning.textContent = status.textContent = "";
+        previous = deferred = null;
+        finished = false;
     }
 
-    return {checkpoint, snapshot, same, published, beforeImport};
+    function resume() {
+        if (status.textContent === "Сохранено в браузере" || status.textContent.startsWith("Правки сохранены."))
+            status.textContent = "";
+        if (!finished) return;
+        finished = false;
+        // A new edit during publication belongs to a fresh draft. Reset only
+        // after the old transaction has finished updating its ID and version.
+        pending = pending.then(() => {
+            previous = null;
+        });
+    }
+    return {checkpoint, snapshot, same, published, beforeImport, connect, disconnect, resume,
+        get complete() { return previous?.row?.complete === true; }};
 }
