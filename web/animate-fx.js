@@ -13,7 +13,22 @@ const AnimateFXData = (() => {
         });
     }
 
-    async function read(input, local, limits, signal) {
+    async function validate(frame, meta, thumbnail) {
+        const image = frame?.image;
+        if (!(image instanceof Blob) || image.type !== "image/png" ||
+            !["#000000","#ffffff"].includes(frame.background)) throw fault("FRAME_LOAD_FAILED");
+        if (image.size > PpaaaaaFormat.LIMITS.frame) throw fault("LIMIT_EXCEEDED");
+        const header = new DataView(await image.slice(0,24).arrayBuffer());
+        if (image.size < 45 || header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
+            header.getUint32(8) !== 13 || header.getUint32(12) !== 0x49484452 ||
+            header.getUint32(16) !== meta.width || header.getUint32(20) !== meta.height)
+            throw fault("FRAME_LOAD_FAILED");
+        const bitmap = await createImageBitmap(image);
+        try { return thumbnail?.(bitmap); }
+        finally { bitmap.close(); }
+    }
+
+    async function read(input, local, limits, signal, loader = null) {
         const codec = PpaaaaaFormat;
         let meta, blobs;
         if (local) {
@@ -41,6 +56,13 @@ const AnimateFXData = (() => {
                 format_version:codec.FORMAT_VERSION, editor:AFX_EDITOR}, AFX_EDITOR.version);
         }
         if (meta.frame_count > limits.maxFrames || meta.fps > limits.maxFps) throw fault("LIMIT_EXCEEDED");
+        if (loader) {
+            const first = await loader.read(0, signal);
+            const images = Array(meta.frame_count).fill(null);
+            images[0] = first.image;
+            meta.frame_backgrounds[0] = first.background;
+            return {meta, images};
+        }
         const images = [];
         let size = 0;
         for (let index = 0; index < meta.frame_count; index++) {
@@ -49,21 +71,13 @@ const AnimateFXData = (() => {
             if (!local) {
                 try {
                     const frame = await waitFor(input.getFrame(index, signal), signal);
+                    await validate(frame, meta);
                     image = frame.image;
-                    if (!(image instanceof Blob) || image.type !== "image/png" ||
-                        !["#000000","#ffffff"].includes(frame.background)) throw fault("FRAME_LOAD_FAILED");
-                    if (image.size > codec.LIMITS.frame || (size += image.size) > codec.LIMITS.total)
-                        throw fault("LIMIT_EXCEEDED");
-                    const header = new DataView(await image.slice(0,24).arrayBuffer());
-                    if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
-                        header.getUint32(12) !== 0x49484452 || header.getUint32(16) !== meta.width ||
-                        header.getUint32(20) !== meta.height) throw fault("FRAME_LOAD_FAILED");
-                    const bitmap = await createImageBitmap(image);
-                    bitmap.close();
+                    if ((size += image.size) > codec.LIMITS.total) throw fault("LIMIT_EXCEEDED");
                     meta.frame_backgrounds[index] = frame.background;
                 } catch (error) {
                     signal.throwIfAborted();
-                    if (["LIMIT_EXCEEDED","SOURCE_CHANGED"].includes(error?.code)) throw error;
+                    if (["LIMIT_EXCEEDED","SOURCE_CHANGED","ACCESS_DENIED"].includes(error?.code)) throw error;
                     throw fault("FRAME_LOAD_FAILED");
                 }
             }
@@ -109,12 +123,12 @@ const AnimateFXData = (() => {
         if (reply?.verifiedFrames !== frameCount) throw fault("PUBLISH_FAILED");
         return {verifiedFrames:frameCount};
     }
-    return Object.freeze({read, send});
+    return Object.freeze({read, send, validate, waitFor});
 })();
 
 class AnimateFX extends HTMLElement {
     #config = {
-        project:null, transport:null, draftContext:{owner:"local", project:"standalone"},
+        loadingMode:"complete", project:null, transport:null, draftContext:{owner:"local", project:"standalone"},
         appearance:{theme:"auto"}, palette:[], onionTint:null, defaultBackground:"#ffffff",
         limits:{maxFrames:5000, maxFps:30},
         features:{importFile:true, exportFile:true, publish:true}
@@ -149,21 +163,29 @@ class AnimateFX extends HTMLElement {
         if (!this.#started && project) {
             this.#started = true;
             // The engine connects draft storage only after a successful load.
-            this.#engine.loadProject(project).catch(() => {});
+            this.#engine.initial(project).catch(() => {});
         } else this.#engine.connect();
         this.#emit("ready");
+        this.#engine.announce();
     }
 
     disconnectedCallback() {
         ++this.#generation;
         this.#ready = false;
+        if (!this.#engine?.frameCount) this.#started = false;
         this.#engine?.disconnect();
     }
 
     get ready() { return this.#ready; }
     get version() { return AFX_EDITOR.version; }
     get formatVersion() { return PpaaaaaFormat.FORMAT_VERSION; }
-    get apiVersion() { return "1.1"; }
+    get apiVersion() { return "1.2"; }
+    get loadingMode() { return this.#config.loadingMode; }
+    set loadingMode(v) { this.#set("loadingMode", v, ["complete","progressive"].includes(v), true); }
+    get editable() { return this.ready && this.#engine.editable; }
+    get loadedFrameCount() { return this.#engine?.loadedFrameCount ?? 0; }
+    get projectComplete() { return this.#engine?.projectComplete ?? false; }
+    get draftComplete() { return this.#engine?.draftComplete ?? false; }
     get dirty() { return this.#engine?.dirty ?? false; }
     get loading() { return this.#engine?.loading ?? false; }
     get publishing() { return this.#engine?.publishing ?? false; }

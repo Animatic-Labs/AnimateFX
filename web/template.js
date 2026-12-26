@@ -99,6 +99,8 @@ const AnimateFXTemplate = (() => {
         <div class="col">
             <div class="info-panel">
                 <slot name="information"></slot>
+                <p id="load-status" role="status" hidden></p>
+                <div id="frame-errors"></div>
                 <p id="draft-status" role="status"></p>
                 <p id="draft-warning" role="status"></p>
                 <button type="button" class="btn btn-secondary" id="draft-retry" hidden>Повторить сохранение</button>

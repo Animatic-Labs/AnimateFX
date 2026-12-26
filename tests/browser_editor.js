@@ -18,7 +18,7 @@ async () => {
     const root = first.shadowRoot;
     const btn = id => root.getElementById(id);
     assert(!document.getElementById("draw-canvas") && root.mode === "open", "shadow");
-    assert(first.apiVersion === "1.1" && first.formatVersion === "1.0", "version");
+    assert(first.apiVersion === "1.2" && first.formatVersion === "1.0", "version");
     assert(first.defaultBackground === "#ffffff", "white by default");
     second.defaultBackground = "#000000";
     assert(second.shadowRoot.querySelector(".ink-color").dataset.color === "#ffffff", "adaptive ink");

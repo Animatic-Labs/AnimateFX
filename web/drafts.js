@@ -250,7 +250,7 @@ const AnimateFXDraftStore = (() => {
     return {open, list, identity, load, save, migrate, remove, validateImage};
 })();
 
-function createDrafts({recoverMissing, field, context, snapshot, restoreState, busy, blocked, dirty, stopDrawing, drawing, limits}) {
+function createDrafts({automatic, restored, recoverMissing, field, context, snapshot, restoreState, busy, blocked, dirty, stopDrawing, drawing, limits}) {
     const status = field("draft-status");
     const picker = field("draft-picker");
     const {owner, project} = context ?? status.dataset;
@@ -304,7 +304,7 @@ function createDrafts({recoverMissing, field, context, snapshot, restoreState, b
     }
 
     function partialNotice(next) {
-        fetchButton.hidden = !next.images.includes(null);
+        fetchButton.hidden = automatic() || !next.images.includes(null);
         warning.textContent = fetchButton.hidden ? "" :
             "Доступны только загруженные кадры. До восстановления пропусков просмотр, экспорт и публикация недоступны.";
     }
@@ -374,6 +374,7 @@ function createDrafts({recoverMissing, field, context, snapshot, restoreState, b
         } finally {
             picker.inert = false;
             busy(false);
+            if (!signal.aborted) restored();
         }
     }
 
@@ -517,5 +518,6 @@ function createDrafts({recoverMissing, field, context, snapshot, restoreState, b
             previous = null;
         });
     }
-    return {checkpoint, snapshot, same, published, beforeImport, connect, disconnect, resume};
+    return {checkpoint, snapshot, same, published, beforeImport, connect, disconnect, resume,
+        get complete() { return previous?.row?.complete === true; }};
 }

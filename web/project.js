@@ -39,9 +39,11 @@ class AnimateFXProject {
         // Legacy drafts carry no trusted IDs. Only reuse exact PNGs from this source.
         this.#generation++;
         if (!draft) this.#originals = new Map();
-        if (editableOriginal) images.forEach((src, i) => this.#originals.set(src, i));
+        if (editableOriginal) images.forEach((src, i) => { if (src) this.#originals.set(src, i); });
         const restored = new Map();
         const records = images.map((src, i) => {
+            if (!saved && !src)
+                return this.#frame(Object.freeze({imageId:null, src:null, missing:i, originalIndex:null}), backgrounds[i]);
             if (!saved) return this.#frame(this.#image(src, editableOriginal ? i : null), backgrounds[i]);
             const {frameId, imageId, missing} = saved[i];
             this.#nextFrame = Math.max(this.#nextFrame, frameId + 1);
@@ -56,11 +58,15 @@ class AnimateFXProject {
         this.#clipboard = null;
     }
 
+    byId(id) { return this.#frames.get(id); }
+    get loadedCount() { return this.#order.reduce((n,id) => n + (this.#frames.get(id).image.src !== null), 0); }
     get complete() { return this.ordered().every(frame => frame.image.src !== null); }
 
-    fillMissing(frame, src, background) {
+    fillMissing(frame, src, background, original = false) {
         if (frame.image.src !== null || this.#frames.get(frame.frameId) !== frame) return false;
-        const loaded = Object.freeze({...frame,image:this.#image(src),background});
+        const index = original ? frame.image.missing : null;
+        if (original) this.#originals.set(src, index);
+        const loaded = Object.freeze({...frame,image:this.#image(src,index),background,originalIndex:index});
         this.#frames.set(frame.frameId, loaded);
         // Undoing a local stroke must not discard an independently recovered PNG.
         for (const state of this.#undo) {
