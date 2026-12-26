@@ -354,19 +354,15 @@ async function loadCurrentFrame() {
 
 // ========== Инициализация ==========
 
-async function initFrames() {
-    undoStack = [];
-    history = [];
-    // кисть по умолчанию - чернила первого кадра (в шаблоне уже выбраны)
-    currentColor = inkBtn.dataset.color;
+async function initBlankProject() {
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
     frames.push(drawCanvas.toDataURL());
     frameBgs = [config.defaultBackground];
     currentFrameIndex = 0;
     await drawOnionSkin();
     updateFramesUI();
-    updateSizeButtons();
-    updateToolUI()
+    initialized = true;
+    workspace.inert = false;
 }
 
 // ========== Рисование (только на drawCanvas) ==========
@@ -605,7 +601,7 @@ colorBtns.forEach(btn => {
 // меняются; чернила кадра перекрашиваются вместе с фоном (чёрное на белом
 // становится белым на чёрном).
 bgToggleBtn.addEventListener('click', async () => {
-    if (playing || fileBusy) return;
+    if (playing || fileBusy || !initialized) return;
     pushState();
     const oldBg = currentBg();
     recolorInk(contrastColor(oldBg), oldBg);
@@ -922,9 +918,9 @@ function metadata() {
 }
 function busy(value, message='') {
     fileBusy = value;
-    workspace.inert = value;
-    if (exportBtn) exportBtn.disabled = value;
-    if (confirmSave) confirmSave.disabled = value;
+    workspace.inert = value || !initialized;
+    if (exportBtn) exportBtn.disabled = workspace.inert;
+    if (confirmSave) confirmSave.disabled = workspace.inert;
     if (fileStatus) fileStatus.textContent = message;
 }
 function resizeCanvases(width,height) {
@@ -1067,15 +1063,20 @@ async function openProject(input, options, local) {
         const {meta, images} = await AnimateFXData.read(input, local, config.limits, signal);
         const first = await loadImage(images[0]);
         signal.throwIfAborted();
-        await drafts.beforeImport(signal);
-        signal.throwIfAborted();
+        if (initialized) {
+            await drafts.beforeImport(signal);
+            signal.throwIfAborted();
+        }
         replaceState(images, meta, 0, first);
         originals = !local && input.editableOriginal === true ? images.slice() : [];
+        initialized = true;
         formChanged = false;
         revision++;
         busy(false, "Мульт открыт");
         dialog.inert = false;
         loadController = null;
+        // Also covers an explicit retry after a failed initial source.
+        if (host.isConnected) connect();
         if (local) emit("import", {frameCount:images.length});
         emit("change", {dirty:false, frameCount:images.length, currentFrame:0});
     } catch (error) {
@@ -1085,13 +1086,14 @@ async function openProject(input, options, local) {
         if (controller && controller === loadController) {
             loadController = null;
             busy(false, fileStatus.textContent);
-            dialog.inert = false;
+            dialog.inert = !initialized;
         }
     }
 }
 
 function checkedSnapshot(overrides = {}) {
     if (fileBusy) throw fault("BUSY");
+    if (!initialized) throw fault("INVALID_SOURCE");
     stopDrawing();
     const sent = snapshot();
     for (const key of ["title","description","tags"]) {
@@ -1162,16 +1164,21 @@ async function publish() {
     }
 }
 
+let refreshOnConnect = false;
 function connect() {
-    if (connected) return;
+    if (connected || !initialized) return;
     connected = true;
-    updateFramesUI();
+    if (refreshOnConnect) {
+        updateFramesUI();
+        refreshOnConnect = false;
+    }
     window.addEventListener("beforeunload", warn);
     window.addEventListener("pagehide", api.stopPreview);
     drafts.connect();
 }
 
 function disconnect() {
+    refreshOnConnect = initialized;
     connected = false;
     window.removeEventListener("beforeunload", warn);
     window.removeEventListener("pagehide", api.stopPreview);
@@ -1184,6 +1191,11 @@ function disconnect() {
     if (dialog.open) dialog.close();
 }
 
+function requireProject(operation) {
+    if (fileBusy) throw report(operation, fault("BUSY"));
+    if (!initialized) throw report(operation, fault("INVALID_SOURCE"));
+}
+
 const api = {
     connect, disconnect, configure, exportFile, publish,
     importFile:(file, options) => openProject(file, options, true),
@@ -1193,20 +1205,22 @@ const api = {
     get publishing() { return !!publication; },
     get currentFrame() { return currentFrameIndex; },
     get frameCount() { return frames.length; },
-    get fps() { return Number(field("modal-fps").value); },
+    get fps() { return initialized ? Number(field("modal-fps").value) : 0; },
     addFrame() {
+        requireProject("addFrame");
         if (frames.length >= config.limits.maxFrames) throw report("addFrame", fault("LIMIT_EXCEEDED"));
-        if (fileBusy || playing) throw report("addFrame", fault("BUSY"));
+        if (playing) throw report("addFrame", fault("BUSY"));
         stopDrawing();
         addFrameBtn.click();
     },
     undo() {
-        if (fileBusy || playing) throw report("undo", fault("BUSY"));
+        requireProject("undo");
+        if (playing) throw report("undo", fault("BUSY"));
         stopDrawing();
         undo();
     },
     preview() {
-        if (fileBusy) throw report("preview", fault("BUSY"));
+        requireProject("preview");
         if (!playing) { stopDrawing(); startPreview(); }
     },
     stopPreview() { if (playing) stopPreview(); },
@@ -1220,9 +1234,9 @@ drafts = createDrafts({
     dirty:() => formChanged, blocked:() => fileBusy || !!publication,
     drawing:() => drawing, limits:() => config.limits
 });
-api.started = initFrames().then(() => {
-    initialized = true;
-    workspace.inert = false;
-});
+updateSizeButtons();
+updateToolUI();
+// The first successful load owns the canvas, timeline and draft session.
+api.started = config.project ? Promise.resolve() : initBlankProject();
 return api;
 }

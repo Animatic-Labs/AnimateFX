@@ -149,9 +149,8 @@ class AnimateFX extends HTMLElement {
         const project = this.#config.project;
         if (!this.#started && project) {
             this.#started = true;
-            this.#engine.loadProject(project).catch(() => {}).finally(() => {
-                if (generation === this.#generation) this.#engine.connect();
-            });
+            // The engine connects draft storage only after a successful load.
+            this.#engine.loadProject(project).catch(() => {});
         } else this.#engine.connect();
         this.#emit("ready");
     }

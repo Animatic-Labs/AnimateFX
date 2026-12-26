@@ -109,9 +109,63 @@ async () => {
     for (let i=0; i<200 && !recovered.dirty; i++) await new Promise(resolve => setTimeout(resolve,10));
     assert(recovered.dirty && recovered.frameCount === 3, "recovered interrupted publication");
     recovered.remove();
+    // Observe just this instance, leaving the real PNG encoder and DOM in place.
+    function observeStartup(el) {
+        const canvas = el.shadowRoot.getElementById("draw-canvas");
+        const strip = el.shadowRoot.getElementById("frames-strip");
+        const result = {png:0, builds:0};
+        const encode = canvas.toDataURL.bind(canvas);
+        canvas.toDataURL = (...args) => { result.png++; return encode(...args); };
+        const observer = new MutationObserver(records => {
+            for (const record of records) {
+                for (const node of record.addedNodes) {
+                    if (node.querySelector?.('.frame-thumb[data-index="0"]')) result.builds++;
+                }
+            }
+        });
+        observer.observe(strip, {childList:true});
+        return result;
+    }
+    const empty = document.createElement("animate-fx");
+    empty.draftContext = {owner:"test", project:"empty"};
+    empty.defaultBackground = "#000000";
+    const blank = observeStartup(empty);
+    await mount(empty);
+    const canvas = empty.shadowRoot.getElementById("draw-canvas");
+    assert(blank.png === 1 && blank.builds === 1, "one blank project");
+    assert(canvas.width === 3000 && canvas.height === 2000 && empty.fps === 10, "blank size and fps");
+    assert(empty.shadowRoot.querySelector(".ink-color").dataset.color === "#ffffff", "black background");
+    empty.remove();
+
+    const failed = document.createElement("animate-fx");
+    failed.draftContext = {owner:"test", project:"failed"};
+    failed.project = {...source, async getFrame() { throw new Error("offline"); }};
+    let uploads = 0;
+    failed.transport = {async begin() { uploads++; }, async part() {}, async finish() {}};
+    const failedStart = observeStartup(failed);
+    const failure = new Promise(resolve => failed.addEventListener("afx-error", resolve, {once:true}));
+    await mount(failed);
+    await failure;
+    assert(!failed.loading && !failed.dirty && failed.frameCount === 0 &&
+        failed.currentFrame === -1 && failed.fps === 0, "no placeholder on failure");
+    assert(failed.shadowRoot.querySelector(".editor-left").inert, "failed source stays locked");
+    await rejects(failed.publish(), "INVALID_SOURCE");
+    await rejects(failed.exportFile(), "INVALID_SOURCE");
+    await rejects(Promise.resolve().then(() => failed.addFrame()), "INVALID_SOURCE");
+    assert(!uploads && !failedStart.png && !failedStart.builds, "no empty publication");
+    await failed.loadProject(source);
+    assert(!failed.shadowRoot.querySelector(".editor-left").inert && failed.frameCount === 1 &&
+        failedStart.png === 0 && failedStart.builds === 1, "explicit recovery");
+    failed.remove();
+
     const edit = document.createElement("animate-fx");
+    const startup = observeStartup(edit);
+    let reads = 0;
     edit.draftContext = {owner:"123", project:"9/0"};
-    edit.project = {...source, editableOriginal:true};
+    edit.project = {...source, editableOriginal:true, getFrame(...args) {
+        reads++;
+        return source.getFrame(...args);
+    }};
     edit.transport = {
         async begin() {return {batch:"edit"};},
         async part() {throw new Error("Unchanged frame should not upload");},
@@ -123,6 +177,13 @@ async () => {
     const loaded = new Promise(resolve => edit.addEventListener("afx-change", resolve, {once:true}));
     await mount(edit);
     await loaded;
+    await Promise.resolve();
+    assert(startup.png === 0 && startup.builds === 1 && reads === 1, "single timeline without blank PNG");
+    edit.undo();
+    assert(!edit.dirty && edit.fps === 12, "no blank undo state");
+    edit.remove();
+    await mount(edit);
+    assert(reads === 1 && !startup.png && edit.frameCount === 1, "reconnect keeps original");
     await edit.publish();
     assert(!edit.dirty && !edit.publishing, "published");
     edit.remove();
