@@ -46,9 +46,9 @@
 
 | Метод | Результат |
 | --- | --- |
-| `loadProject(source, options?)` | Promise<void>. Подготовить редактируемую копию источника и показать первый кадр |
-| `importFile(file: File, options?)` | Promise<void>. Проверить архив кодеком локально и открыть как новый проект |
-| `exportFile(options?)` | Promise<Blob> с архивом по [FORMAT.md](FORMAT.md). `options.metadata` может заменить title, description и tags для экспорта. Расширение и скачивание выбирает оболочка |
+| `loadProject(source, options?)` | Promise&lt;void&gt;. Подготовить редактируемую копию источника и показать первый кадр |
+| `importFile(file: File, options?)` | Promise&lt;void&gt;. Проверить архив кодеком локально и открыть как новый проект |
+| `exportFile(options?)` | Promise&lt;Blob&gt; с архивом по [FORMAT.md](FORMAT.md). `options.metadata` может заменить title, description и tags для экспорта. Расширение и скачивание выбирает оболочка |
 | `addFrame()` | void. Вставить пустой кадр после текущего и выбрать его |
 | `undo()` | void. Отменить последнее действие, при пустой истории ничего не менять |
 | `preview()`, `stopPreview()` | void. Запустить или остановить просмотр текущего проекта без публикации |
