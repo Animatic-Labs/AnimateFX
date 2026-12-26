@@ -82,7 +82,7 @@ const AnimateFXTemplate = (() => {
                     <div class="tool-group">
                         <!-- "Чернила": контрастный к фону кадра цвет - белый на
                              чёрном, чёрный на белом; editor.js меняет его вместе с фоном -->
-                        <button type="button" class="color-btn ink-color active" data-color="#ffffff" style="background: #ffffff;" title="Белый"></button>
+                        <button type="button" class="color-btn ink-color active" data-color="#000000" style="background: #000000;" title="Чёрный"></button>
                         <button type="button" class="color-btn red" data-color="#ff0000" title="Красный"></button>
                     </div>
 

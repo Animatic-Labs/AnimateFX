@@ -1,13 +1,12 @@
 "use strict";
 const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.0.2"});
 
-// One closure per component. The Django page uses the same engine until stage 8.
+// One closure per component.
 function createAnimateEditor(root, host, config, emit = () => {}) {
 const field = id => root.getElementById(id);
 const afxVersion = field("afx-version");
 if (afxVersion) {
     afxVersion.textContent = AFX_EDITOR.version;
-    if (!host) document.title = AFX_EDITOR.name + " " + AFX_EDITOR.version;
 }
 
 let drawCanvas = field('draw-canvas');
@@ -16,6 +15,8 @@ let bgCanvas = field('background-canvas');
 let bgCtx = bgCanvas.getContext('2d');
 
 let drawing = false;
+// Theme changes must never recolour an imported, restored or edited frame.
+let pristine = true;
 
 let frames = [];
 let currentFrameIndex = -1;
@@ -42,25 +43,17 @@ const sizeBtns = root.querySelectorAll('.size-btn');
 let colorBtns = root.querySelectorAll('.color-btn');
 const framesStrip = field('frames-strip');
 const dialog = field("saveModal");
-const saveModal = host ? {
-    show() { dialog.showModal(); },
-    hide() { dialog.close(); }
-} : new bootstrap.Modal(dialog);
-if (host) {
-    for (const close of dialog.querySelectorAll("[data-close]"))
-        close.addEventListener("click", () => dialog.close());
-    dialog.addEventListener("close", () => saveBtn.focus());
-}
+for (const close of dialog.querySelectorAll("[data-close]"))
+    close.addEventListener("click", () => dialog.close());
+dialog.addEventListener("close", () => saveBtn.focus());
 const confirmSave = field('confirm-save');
 const modalTitleInput = field('modal-title');
-const frameBackgroundsInput = field('frame-backgrounds-input');
 const bgToggleBtn = field('bg-toggle');
 const inkBtn = root.querySelector('.color-btn.ink-color');
 
 // Фон каждого кадра (#000000 / #ffffff), параллельно frames. Кадры
 // прозрачные - фон только подкладывается под них (холст, миниатюры, а на
-// сервере - сборка GIF). Начальные фоны - из json_script в editor.html,
-// на сервер уходят через скрытое поле формы.
+// сервере - сборка GIF).
 const BLACK = '#000000';
 const WHITE = '#ffffff';
 let frameBgs = [];
@@ -81,22 +74,6 @@ function selectColor(color) {
     currentColor = color;
 }
 
-// Фоны из json_script: ровно count штук, неизвестные и недостающие -
-// fallback (белый для готовых мультов - так они рисовались до появления
-// фонов; чёрный для нового мульта)
-function readFrameBackgrounds(count, fallback) {
-    let seed = [];
-    try {
-        seed = JSON.parse(field('frame-backgrounds-data').textContent);
-    } catch (e) { /* страница ошибки сохранения - фонов нет */ }
-    if (!Array.isArray(seed)) seed = [];
-    const result = [];
-    for (let i = 0; i < count; i++) {
-        result.push(seed[i] === BLACK || seed[i] === WHITE ? seed[i] : fallback);
-    }
-    return result;
-}
-
 // Показать фон текущего кадра: подложка холста (CSS-переменная в
 // editor.css) и кнопка "чернил" в палитре - контрастный к фону цвет. Если
 // кисть рисовала чернилами прошлого фона, она переходит на новые.
@@ -104,11 +81,11 @@ function applyBackground() {
     const bg = currentBg();
     const ink = contrastColor(bg);
     const oldInk = inkBtn.dataset.color;
-    (host ? workspace : document.documentElement).style.setProperty('--canvas-bg', bg);
+    workspace.style.setProperty('--canvas-bg', bg);
     inkBtn.dataset.color = ink;
     inkBtn.style.background = ink;
     inkBtn.title = ink === WHITE ? 'Белый' : 'Чёрный';
-    if (host) inkBtn.setAttribute("aria-label", inkBtn.title);
+    inkBtn.setAttribute("aria-label", inkBtn.title);
     selectColor(currentColor === oldInk || currentColor === bg ? ink : currentColor);
 }
 
@@ -265,7 +242,7 @@ function updateFramesUI() {
 
         // Обработчик клика на контейнер
         container.addEventListener('click', async () => {
-            if (playing || fileBusy || saving || !initialized) return;
+            if (playing || fileBusy || !initialized) return;
             if (currentFrameIndex !== index) {
                 saveCurrentFrame();
                 updateHistory(index);
@@ -382,33 +359,12 @@ async function initFrames() {
     history = [];
     // кисть по умолчанию - чернила первого кадра (в шаблоне уже выбраны)
     currentColor = inkBtn.dataset.color;
-    if (!host && typeof framesData !== 'undefined' && framesData.length > 0) {
-        frames = framesData.slice();
-        const first=await loadImage(frames[0]);
-        if(first.naturalWidth!==drawCanvas.width || first.naturalHeight!==drawCanvas.height) {
-            // Imported cartoons have uniform frame sizes. Legacy mixed-size
-            // projects continue to use the original editor canvas.
-            let uniform=true;
-            for(const src of frames) {
-                const image=await loadImage(src);
-                if(image.naturalWidth!==first.naturalWidth || image.naturalHeight!==first.naturalHeight) { uniform=false; break; }
-            }
-            if(uniform) resizeCanvases(first.naturalWidth,first.naturalHeight);
-        }
-        frameBgs = readFrameBackgrounds(frames.length, WHITE);
-        currentFrameIndex = 0;
-        await loadCurrentFrame();
-        await drawOnionSkin();
-        updateFramesUI();
-    } else {
-        // Создаём первый пустой кадр (прозрачный)
-        drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
-        frames.push(drawCanvas.toDataURL());
-        frameBgs = readFrameBackgrounds(1, BLACK);
-        currentFrameIndex = 0;
-        await drawOnionSkin();  // пока нет предыдущих, просто фон
-        updateFramesUI();
-    }
+    drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+    frames.push(drawCanvas.toDataURL());
+    frameBgs = [config.defaultBackground];
+    currentFrameIndex = 0;
+    await drawOnionSkin();
+    updateFramesUI();
     updateSizeButtons();
     updateToolUI()
 }
@@ -426,8 +382,8 @@ function getCanvasCoords(e) {
 }
 
 function startDrawing(e) {
-    if (host) drawCanvas.focus({preventScroll:true});
-    if (fileBusy || !initialized || saving || playing) return;
+    drawCanvas.focus({preventScroll:true});
+    if (fileBusy || !initialized || playing) return;
     drawing = true;
     pushState()
     cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
@@ -488,7 +444,7 @@ drawCanvas.addEventListener('mouseout', () => {
 // ========== Управление кадрами ==========
 
 addFrameBtn.addEventListener('click', async (e) => {
-    if (playing || fileBusy || saving || !initialized) return;
+    if (playing || fileBusy || !initialized) return;
     if (frames.length >= config.limits.maxFrames) {
         alert('Достигнут лимит кадров. Нельзя добавить новый кадр.');
         return;
@@ -530,7 +486,7 @@ addFrameBtn.addEventListener('click', async (e) => {
 });
 
 deleteFrameBtn.addEventListener('click', async () => {
-    if (playing || fileBusy || saving || !initialized) return;
+    if (playing || fileBusy || !initialized) return;
     pushState()
     if (frames.length <= 1) {
         alert('Нельзя удалить единственный кадр');
@@ -576,11 +532,9 @@ function startPreview() {
     if (frames.length < 1 || fileBusy || playing) return;
     fps = Math.min(config.limits.maxFps, Math.max(1, Number(field('modal-fps').value) || 10));
     playing = true;
-    if (host) {
-        previewBtn.querySelector("path").setAttribute("d","M8 4V20M16 4V20");
-        previewBtn.setAttribute("aria-label","Пауза");
-        previewBtn.setAttribute("aria-pressed","true");
-    } else previewBtn.innerHTML = '<i class="bi bi-pause-fill"></i>';
+    previewBtn.querySelector("path").setAttribute("d","M8 4V20M16 4V20");
+    previewBtn.setAttribute("aria-label","Пауза");
+    previewBtn.setAttribute("aria-pressed","true");
     previewBtn.title = 'Пауза';
     const generation=++previewGeneration;
     let pending=false;
@@ -600,11 +554,9 @@ function startPreview() {
 function stopPreview() {
     playing = false;
     previewGeneration++;
-    if (host) {
-        previewBtn.querySelector("path").setAttribute("d","M6 3L21 12L6 21Z");
-        previewBtn.setAttribute("aria-label","Предпросмотр");
-        previewBtn.setAttribute("aria-pressed","false");
-    } else previewBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
+    previewBtn.querySelector("path").setAttribute("d","M6 3L21 12L6 21Z");
+    previewBtn.setAttribute("aria-label","Предпросмотр");
+    previewBtn.setAttribute("aria-pressed","false");
     previewBtn.title = 'Предпросмотр';
     clearInterval(playInterval);
     playInterval = null;
@@ -667,57 +619,27 @@ bgToggleBtn.addEventListener('click', async () => {
 // ========== Сохранение ==========
 
 saveBtn.addEventListener('click', async () => {
-    if (!initialized || fileBusy || saving) return;
+    if (!initialized || fileBusy) return;
     if (playing) { stopPreview(); await loadCurrentFrame(); }
     saveCurrentFrame();
     // прошлая ошибка сохранения не должна висеть при новой попытке
-    if (!saving) {
-        saveError.classList.add('d-none');
-        saveProgress.classList.add('d-none');
-    }
-    saveModal.show();
+    saveError.classList.add("d-none");
+    saveProgress.classList.add("d-none");
+    dialog.showModal();
 });
 
-confirmSave?.addEventListener('click', () => {
-    if (fileBusy || !initialized) return;
-    if (host) {
-        saveError.classList.add("d-none");
-        return api.publish().then(() => saveModal.hide()).catch(error => {
-            if (error.name !== "AbortError") failSave("Не удалось опубликовать мульт. Проверьте данные и соединение.");
-        });
-    }
-    let title = field('modal-title').value.trim();
-    let fps = field('modal-fps').value;
-    let tags = readTags();
-    let description = field('modal-description').value.trim();
-    let fpsNum = Number(fps);
-
-    if (!title) {
-        alert('Введите название');
-        return;
-    }
-
-    // Проверка FPS
-    if (!Number.isInteger(fpsNum) || fpsNum < 1 || fpsNum > 30) {
-        alert('FPS должен быть целым числом от 1 до 30');
-        return;
-    }
-    field('title-input').value = title;
-    field('fps-input').value = fps;
-    field('tags-input').value = JSON.stringify(tags);
-    field('description-input').value = description;
-    frameBackgroundsInput.value = JSON.stringify(frameBgs);
-    return sendCartoon();
+confirmSave.addEventListener("click", () => {
+    if (fileBusy || !initialized || publication) return;
+    saveError.classList.add("d-none");
+    api.publish().then(() => dialog.close()).catch(error => {
+        if (error.name !== "AbortError")
+            failSave("Не удалось опубликовать мульт. Проверьте данные и соединение.");
+    });
 });
 
-// ========== Отправка мульта на сервер ==========
-// Фоновым запросом, без ухода со страницы: при любой ошибке (проверка
-// кадров, лимит частоты, таймаут хостинга, обрыв связи) нарисованное
-// остаётся в редакторе, а в окне сохранения - понятное сообщение.
-// Оболочка сайта предоставляет window.publishCartoon и сообщает прогресс загрузки.
 const saveProgress = field('save-progress');
 const saveError = field('save-error');
-let saving = false;
+
 
 function setSaveProgress(text) {
     saveProgress.textContent = text;
@@ -725,7 +647,6 @@ function setSaveProgress(text) {
 }
 
 function failSave(text) {
-    saving = false;
     if (confirmSave) confirmSave.disabled = false;
     saveProgress.classList.add('d-none');
     saveError.textContent = text;
@@ -743,86 +664,11 @@ function publicationPlan(images, original) {
     return {refs, uploads};
 }
 
-async function publishFrames(form, images, transport, progress) {
-    const original = form.dataset.revision && typeof framesData !== "undefined" ? framesData : [];
-    const {refs, uploads} = publicationPlan(images, original);
-    const {batch} = await transport.begin(form);
-    if (!batch) throw new Error("Сайт не подтвердил начало загрузки.");
-    for (let i = 0; i < uploads.length; i++) {
-        const src = uploads[i];
-        if (!src.startsWith("data:image/png;base64,")) throw new Error("Некорректный кадр");
-        const bytes = Uint8Array.from(atob(src.slice(22)), c => c.charCodeAt(0));
-        const png = new Blob([bytes], {type:"image/png"});
-        const label = "Отправка PNG " + (i+1) + " из " + uploads.length;
-        for (let attempt = 1; ; attempt++) {
-            try {
-                progress(label);
-                const reply = await transport.part(form, batch, i, png,
-                    percent => progress(label + " · " + percent + "%"));
-                if (reply?.part !== i) throw new Error("Сайт не подтвердил приём кадра.");
-                break;
-            } catch (error) {
-                if (!error.retryable || attempt >= 3) throw error;
-                progress(label + " · повтор " + attempt);
-                await new Promise(resolve => setTimeout(resolve, 500 * attempt));
-            }
-        }
-    }
-    progress("Сайт проверяет мульт…");
-    return transport.finish(form, batch, refs);
-}
-
-async function publishLegacy(sent) {
-    let payload = new Blob([JSON.stringify(sent.images)], {type:"application/json"});
-    let encoding = "";
-    if (payload.size > 65536 && typeof CompressionStream === "function") {
-        payload = await new Response(payload.stream().pipeThrough(new CompressionStream("gzip"))).blob();
-        encoding = "gzip";
-    }
-    return window.publishCartoon(editorForm, payload, encoding, setSaveProgress);
-}
-
-async function sendCartoon() {
-    if (!editorForm || saving || fileBusy) return;
-    drafts.checkpoint(true);
-    saving = true;
-    confirmSave.disabled = true;
-    saveError.classList.add("d-none");
-    const sent = drafts.snapshot();
-    const fail = message => {
-        failSave(message);
-        setSaveProgress(field("draft-status").textContent);
-    };
-    try {
-        setSaveProgress("Подготовка кадров…");
-        const result = window.frameTransport && editorForm.dataset.uploadUrl
-            ? await publishFrames(editorForm, sent.images, window.frameTransport, setSaveProgress)
-            : await publishLegacy(sent);
-        if (!result?.redirect_url || result.verified_frames !== sent.images.length) {
-            return fail("Сайт не подтвердил сохранение всех кадров.");
-        }
-        if (!drafts.same(sent, drafts.snapshot())) {
-            fail("Мульт сохранён, но появились новые изменения.");
-            drafts.checkpoint();
-            return;
-        }
-        workspace.inert = true;
-        field("saveModal").inert = true;
-        await drafts.published();
-        formChanged = false;
-        setSaveProgress("Сохранено на сайте");
-        location.assign(result.redirect_url);
-    } catch (error) {
-        fail(error.message || "Не удалось отправить мульт. Попробуйте ещё раз.");
-    }
-}
-
-// ========== Отмена действия ==========
-
 let undoStack = [];
 const MAX_UNDO = 20; // ограничим глубину
 
 function pushState() {
+    pristine = false;
     // Сохраняем копии frames и их фонов (массивы строк)
     const state = { frames: frames.slice(), bgs: frameBgs.slice(), index:currentFrameIndex };
     undoStack.push(state);
@@ -835,9 +681,9 @@ function pushState() {
 
 async function toggleFullscreen() {
     try {
-        if ((host && document.fullscreenElement === host) || (!host && document.fullscreenElement))
+        if (document.fullscreenElement === host)
             await document.exitFullscreen();
-        else await (host || document.documentElement).requestFullscreen();
+        else await host.requestFullscreen();
     } catch {
         if (fileStatus) fileStatus.textContent = "Полноэкранный режим недоступен";
         emit("error", {code:"FULLSCREEN_FAILED", operation:"fullscreen"});
@@ -845,7 +691,7 @@ async function toggleFullscreen() {
 }
 
 root.addEventListener("keydown", (e) => {
-    if (fileBusy || !initialized || saving || playing || drawing) return;
+    if (fileBusy || !initialized || playing || drawing) return;
     if (e.composedPath().some(node => node.isContentEditable ||
         ["INPUT","TEXTAREA","SELECT","DIALOG"].includes(node.tagName))) return;
 
@@ -1018,12 +864,11 @@ function markChanged() {
     formChanged = true;
     revision++;
     drafts?.resume();
-    if (host) queueMicrotask(() => emit("change", {
+    queueMicrotask(() => emit("change", {
         dirty:formChanged, frameCount:frames.length, currentFrame:currentFrameIndex
     }));
 }
 
-const editorForm = field("editor-form");
 let drafts;
 for (const id of ["modal-title", "modal-description", "modal-fps", "modal-tags"]) {
     field(id).addEventListener("input", markChanged);
@@ -1110,57 +955,20 @@ async function normalizedFrames(width,height, images = frames) {
 importBtn?.addEventListener('click',()=>fileInput.click());
 fileInput?.addEventListener('change',async()=>{
     const file=fileInput.files[0]; fileInput.value='';
-    if(!file || fileBusy || saving || !initialized) return;
+    if(!file || fileBusy || !initialized) return;
     if(playing) { stopPreview(); await loadCurrentFrame(); }
-    if (host) {
-        if (formChanged && !confirm("Заменить текущий мульт?")) return;
-        return api.importFile(file, {discardChanges:true}).catch(() => {});
-    }
-    const pixels=drawCtx.getImageData(0,0,drawCanvas.width,drawCanvas.height).data;
-    const hasDrawing=frames.length>1 || typeof framesData!=='undefined' ||
-        pixels.some((v,i)=>i%4===3 && v!==0);
-    if(hasDrawing && !confirm('Заменить текущий мульт? Нарисованные кадры будут удалены.')) return;
-    busy(true,'Проверка файла…');
-    try {
-        const {metadata:m,frames:blobs}=await PpaaaaaFormat.importFile(file, AFX_EDITOR.version);
-        const next=[];
-        for(const blob of blobs) next.push(await PpaaaaaFormat.toDataURL(blob));
-        await drafts.beforeImport();
-        resizeCanvases(m.width,m.height);
-        frames=next; frameBgs=m.frame_backgrounds.slice(); currentFrameIndex=0;
-        history=[]; undoStack=[]; copiedFrame=null; thumbCache.clear();
-        setMetadata(m);
-        await loadCurrentFrame(); await drawOnionSkin(); updateFramesUI(); pushState();
-        markChanged();
-        busy(false,'Файл открыт');
-        drafts.checkpoint();
-    }catch(error){busy(false,'Ошибка: '+error.message); alert(error.message);}
+    if (formChanged && !confirm("Заменить текущий мульт?")) return;
+    return api.importFile(file, {discardChanges:true}).catch(() => {});
 });
-exportBtn?.addEventListener('click',async()=>{
-    if(fileBusy || saving || !initialized) return;
-    if (host) {
-        try {
-            const extension = field("file-extension").value;
-            const title = metadata().title;
-            const archive = await api.exportFile();
-            PpaaaaaFormat.download(archive, title, extension);
-            saveModal.hide();
-        } catch { failSave("Проверьте название, FPS и размер мульта."); }
-        return;
-    }
-    busy(true,'Сохранение файла…');
+exportBtn.addEventListener("click", async () => {
+    if (fileBusy || publication || !initialized) return;
     try {
-        const m=metadata();
-        const extension=field("file-extension").value;
-        PpaaaaaFormat.validateMetadata({...m, format_version:PpaaaaaFormat.FORMAT_VERSION,
-            editor: AFX_EDITOR, frame_count: frames.length}, AFX_EDITOR.version);
-        const blobs=await normalizedFrames(m.width,m.height);
-        const archive=await PpaaaaaFormat.exportFile(m, blobs, AFX_EDITOR);
-        PpaaaaaFormat.download(archive,m.title,extension);
-        saveModal.hide();
-        if(!editorForm) formChanged=false;
-        busy(false,'Файл сохранён');
-    }catch(error){busy(false,'Ошибка: '+error.message); failSave(error.message);}
+        const extension = field("file-extension").value;
+        const title = metadata().title;
+        const archive = await api.exportFile();
+        PpaaaaaFormat.download(archive, title, extension);
+        dialog.close();
+    } catch { failSave("Проверьте название, FPS и размер мульта."); }
 });
 
 // Editable state stays private to this instance. Snapshots contain immutable PNG strings.
@@ -1185,7 +993,11 @@ function report(operation, error, fallback) {
 }
 
 function configure() {
-    if (!host) return;
+    if (initialized && pristine && !drawing && !fileBusy && !publication &&
+        frames.length === 1 && currentBg() !== config.defaultBackground) {
+        frameBgs[0] = config.defaultBackground;
+        updateFramesUI();
+    }
     const theme = config.appearance.theme;
     root.querySelector(".afx").dataset.bsTheme = theme === "auto"
         ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
@@ -1221,6 +1033,7 @@ async function restoreState(images, meta, index, signal) {
 }
 
 function replaceState(images, meta, index, image) {
+    pristine = false;
     ++frameLoadGeneration;
     ++thumbGeneration;
     resizeCanvases(meta.width, meta.height);
@@ -1352,7 +1165,7 @@ async function publish() {
 function connect() {
     if (connected) return;
     connected = true;
-    if (host) updateFramesUI();
+    updateFramesUI();
     window.addEventListener("beforeunload", warn);
     window.addEventListener("pagehide", api.stopPreview);
     drafts.connect();
@@ -1397,20 +1210,14 @@ const api = {
         if (!playing) { stopDrawing(); startPreview(); }
     },
     stopPreview() { if (playing) stopPreview(); },
-    snapshot, publishFrames
 };
 
-setMetadata(host ? {title:"", fps:Math.min(10,config.limits.maxFps), tags:[], description:""} : {
-    title:typeof currentCartoonTitle==="undefined"?"":currentCartoonTitle,
-    fps:typeof currentCartoonFps==="undefined"?10:currentCartoonFps,
-    tags:typeof currentCartoonTags==="undefined"?[]:currentCartoonTags,
-    description:typeof currentCartoonDescription==="undefined"?"":currentCartoonDescription
-});
+setMetadata({title:"", fps:Math.min(10,config.limits.maxFps), tags:[], description:""});
 workspace.inert = true;
 configure();
 drafts = createDrafts({
     field, context:config.draftContext, snapshot, restoreState, busy, stopDrawing,
-    dirty:() => formChanged, blocked:() => fileBusy || saving || !!publication,
+    dirty:() => formChanged, blocked:() => fileBusy || !!publication,
     drawing:() => drawing, limits:() => config.limits
 });
 api.started = initFrames().then(() => {
@@ -1418,10 +1225,4 @@ api.started = initFrames().then(() => {
     workspace.inert = false;
 });
 return api;
-}
-
-// Temporary entry for Django's legacy template. No standalone DOM lookup.
-if (typeof AnimateFXTemplate === "undefined") {
-    const legacy = createAnimateEditor(document, null, {limits:{maxFrames:5000, maxFps:30}});
-    legacy.started.then(() => legacy.connect()).catch(error => alert(error.message));
 }

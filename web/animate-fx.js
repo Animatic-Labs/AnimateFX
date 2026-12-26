@@ -116,7 +116,7 @@ const AnimateFXData = (() => {
 class AnimateFX extends HTMLElement {
     #config = {
         project:null, transport:null, draftContext:{owner:"local", project:"standalone"},
-        appearance:{theme:"auto"}, palette:[], onionTint:null,
+        appearance:{theme:"auto"}, palette:[], onionTint:null, defaultBackground:"#ffffff",
         limits:{maxFrames:5000, maxFps:30},
         features:{importFile:true, exportFile:true, publish:true}
     };
@@ -165,7 +165,7 @@ class AnimateFX extends HTMLElement {
     get ready() { return this.#ready; }
     get version() { return AFX_EDITOR.version; }
     get formatVersion() { return PpaaaaaFormat.FORMAT_VERSION; }
-    get apiVersion() { return "1.0"; }
+    get apiVersion() { return "1.1"; }
     get dirty() { return this.#engine?.dirty ?? false; }
     get loading() { return this.#engine?.loading ?? false; }
     get publishing() { return this.#engine?.publishing ?? false; }
@@ -190,6 +190,10 @@ class AnimateFX extends HTMLElement {
         this.#set("draftContext", {...v}, [v?.owner,v?.project].every(s => typeof s === "string" && s.trim()), true);
     }
     get palette() { return this.#config.palette.slice(); }
+    get defaultBackground() { return this.#config.defaultBackground; }
+    set defaultBackground(v) {
+        this.#set("defaultBackground", v, ["#000000","#ffffff"].includes(v));
+    }
     set palette(v) {
         this.#set("palette", v, Array.isArray(v) && v.every(c => typeof c === "string" && /^#[\da-f]{6}$/i.test(c)));
     }

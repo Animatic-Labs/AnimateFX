@@ -18,7 +18,12 @@ async () => {
     const root = first.shadowRoot;
     const btn = id => root.getElementById(id);
     assert(!document.getElementById("draw-canvas") && root.mode === "open", "shadow");
-    assert(first.apiVersion === "1.0" && first.formatVersion === "1.0", "version");
+    assert(first.apiVersion === "1.1" && first.formatVersion === "1.0", "version");
+    assert(first.defaultBackground === "#ffffff", "white by default");
+    second.defaultBackground = "#000000";
+    assert(second.shadowRoot.querySelector(".ink-color").dataset.color === "#ffffff", "adaptive ink");
+    first.defaultBackground = "#000000";
+    assert(root.querySelector(".ink-color").dataset.color === "#000000", "preserve drawn frame");
     assert(second.shadowRoot.querySelector("#palette button").dataset.color === "#123456", "early");
     second.limits = {maxFrames:2};
     second.addFrame();
@@ -38,7 +43,7 @@ async () => {
     const blob = await first.exportFile({metadata:{title:"Тест"}});
     assert(first.dirty, "export cannot clear dirty");
     const archive = await PpaaaaaFormat.importFile(blob);
-    assert(archive.metadata.frame_backgrounds.join() === "#000000,#ffffff", "toggle");
+    assert(archive.metadata.frame_backgrounds.join() === "#ffffff,#000000", "toggle");
     const file = new File([blob],"test.ppaaaaa");
     await rejects(first.importFile(file), "UNSAVED_CHANGES");
     await rejects(first.importFile(new File(["broken"],"bad"),{discardChanges:true}), "INVALID_FILE");
@@ -46,7 +51,7 @@ async () => {
     btn("draw-canvas").focus();
     btn("draw-canvas").dispatchEvent(new KeyboardEvent("keydown",{code:"KeyV", bubbles:true, composed:true}));
     const pasted = await first.exportFile({metadata:{title:"Тест"}});
-    assert((await PpaaaaaFormat.importFile(pasted)).metadata.frame_backgrounds[1] === "#000000", "paste");
+    assert((await PpaaaaaFormat.importFile(pasted)).metadata.frame_backgrounds[1] === "#ffffff", "paste");
     for (const ext of PpaaaaaFormat.EXTENSIONS) {
         await first.importFile(new File([blob],"test"+ext), {discardChanges:true});
         assert(!first.dirty && first.frameCount === 2, "import " + ext);
