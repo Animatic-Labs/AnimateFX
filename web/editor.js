@@ -200,7 +200,13 @@ function updateFramesUI() {
 
         // Миниатюра
         let img = document.createElement('img');
-        setThumb(img, frame.image);
+        if (frame.image.src) setThumb(img, frame.image);
+        else {
+            img.alt = "Нет кадра";
+            img.title = "Для восстановления кадра нужен исходник";
+            img.setAttribute("aria-disabled", "true");
+            container.style.border = "2px dashed orange";
+        }
         img.dataset.frameId = frame.frameId;
         img.className = 'frame-thumb';
         img.style.background = frame.background;
@@ -231,7 +237,7 @@ function updateFramesUI() {
         container.addEventListener('click', async () => {
             if (playing || fileBusy || !initialized) return;
             stopDrawing();
-            if (project.select(frame.frameId)) await showCurrent();
+            if (frame.image.src && project.select(frame.frameId)) await showCurrent();
         });
 
         framesStrip.appendChild(container);
@@ -423,7 +429,7 @@ deleteFrameBtn.addEventListener("click", async () => {
     if (playing || fileBusy || !initialized) return;
     stopDrawing();
     if (!project.remove()) {
-        alert("Нельзя удалить единственный кадр");
+        alert("Нельзя удалить единственный доступный кадр");
         return;
     }
     markChanged();
@@ -455,7 +461,7 @@ previewBtn.addEventListener('click', () => {
 });
 
 function startPreview() {
-    if (project.length < 1 || fileBusy || playing) return;
+    if (project.length < 1 || fileBusy || playing || !project.complete) return;
     fps = Math.min(config.limits.maxFps, Math.max(1, Number(field('modal-fps').value) || 10));
     playing = true;
     previewBtn.querySelector("path").setAttribute("d","M8 4V20M16 4V20");
@@ -571,7 +577,7 @@ function setSaveProgress(text) {
 }
 
 function failSave(text) {
-    if (confirmSave) confirmSave.disabled = false;
+    if (confirmSave) confirmSave.disabled = !project.complete;
     saveProgress.classList.add('d-none');
     saveError.textContent = text;
     saveError.classList.remove('d-none');
@@ -807,8 +813,10 @@ function metadata() {
 function busy(value, message='') {
     fileBusy = value;
     workspace.inert = value || !initialized;
-    if (exportBtn) exportBtn.disabled = workspace.inert;
-    if (confirmSave) confirmSave.disabled = workspace.inert;
+    const unavailable = workspace.inert || !project.complete;
+    previewBtn.disabled = unavailable;
+    exportBtn.disabled = unavailable;
+    confirmSave.disabled = unavailable || !!publication;
     if (fileStatus) fileStatus.textContent = message;
 }
 function resizeCanvases(width,height) {
@@ -857,7 +865,14 @@ exportBtn.addEventListener("click", async () => {
 
 // Editable state stays private to this instance. Snapshots contain immutable PNG strings.
 let loadController, publication, connected = false;
-const snapshot = () => ({images:project.ordered().map(frame => frame.image.src), meta:metadata(), index:project.index});
+let draftSource = null;
+let initialSource = null;
+const snapshot = () => {
+    const records = project.ordered().map(({frameId,image,background}) => ({
+        frameId, imageId:image.imageId, src:image.src, missing:image.missing, background
+    }));
+    return {records, images:records.map(f => f.src), meta:metadata(), index:project.index, source:draftSource};
+};
 const fault = code => Object.assign(new Error(code), {code});
 function report(operation, error, fallback) {
     if (error?.name === "AbortError") return error;
@@ -908,12 +923,12 @@ function configure() {
     if (initialized && !playing) drawOnionSkin();
 }
 
-async function restoreState(images, meta, index, signal) {
-    images = images.map(PpaaaaaFormat.fromDataURL);
+async function restoreState({images,meta,index,records,source}, signal) {
     const first = await loadImage(images[index]);
     signal.throwIfAborted();
     if (first.naturalWidth !== meta.width || first.naturalHeight !== meta.height) throw fault("INVALID_SOURCE");
-    replaceState(images, meta, index, first, {draft:true});
+    draftSource = source;
+    replaceState(images, meta, index, first, {draft:true, saved:records});
     markChanged();
 }
 
@@ -953,6 +968,9 @@ async function openProject(input, options, local) {
             await drafts.beforeImport(signal);
             signal.throwIfAborted();
         }
+        initialSource = !local && typeof input.revision === "string" && input.revision &&
+            input.revision.length <= 256 && config.draftContext.project.length <= 256 ? input : null;
+        draftSource = initialSource ? {id:config.draftContext.project, revision:input.revision, count:images.length} : null;
         replaceState(images, meta, 0, first, {editableOriginal:!local && input.editableOriginal === true});
         initialized = true;
         formChanged = false;
@@ -980,6 +998,7 @@ function checkedSnapshot(overrides = {}) {
     if (fileBusy) throw fault("BUSY");
     if (!initialized) throw fault("INVALID_SOURCE");
     stopDrawing();
+    if (!project.complete) throw fault("FRAME_LOAD_FAILED");
     const sent = snapshot();
     for (const key of ["title","description","tags"]) {
         if (Object.hasOwn(overrides, key)) sent.meta[key] = structuredClone(overrides[key]);
@@ -1106,6 +1125,7 @@ const api = {
     },
     preview() {
         requireProject("preview");
+        if (!project.complete) throw report("preview", fault("FRAME_LOAD_FAILED"));
         if (!playing) { stopDrawing(); startPreview(); }
     },
     stopPreview() { if (playing) stopPreview(); },
@@ -1114,7 +1134,32 @@ const api = {
 setMetadata({title:"", fps:Math.min(10,config.limits.maxFps), tags:[], description:""});
 workspace.inert = true;
 configure();
+async function recoverMissing(signal) {
+    const source = initialSource;
+    const origin = draftSource;
+    const matches = () => origin && source && source === initialSource && origin === draftSource &&
+        origin.id === config.draftContext.project && source.revision === origin.revision &&
+        source.frameCount === origin.count && source.width === drawCanvas.width && source.height === drawCanvas.height;
+    const meta = metadata();
+    for (const frame of project.ordered()) {
+        if (frame.image.src !== null) continue;
+        signal.throwIfAborted();
+        if (!matches()) throw fault("SOURCE_CHANGED");
+        const {image,background} = await source.getFrame(frame.image.missing, signal);
+        if (!["#000000","#ffffff"].includes(background)) throw fault("FRAME_LOAD_FAILED");
+        await AnimateFXDraftStore.validateImage(image, meta);
+        signal.throwIfAborted();
+        if (!matches()) throw fault("SOURCE_CHANGED");
+        if (project.fillMissing(frame, image, background)) {
+            updateFramesUI();
+            markChanged();
+            if (project.complete && !fileBusy) busy(false);
+        }
+    }
+}
+
 drafts = createDrafts({
+    recoverMissing,
     field, context:config.draftContext, snapshot, restoreState, busy, stopDrawing,
     dirty:() => formChanged, blocked:() => fileBusy || !!publication,
     drawing:() => drawing, limits:() => config.limits

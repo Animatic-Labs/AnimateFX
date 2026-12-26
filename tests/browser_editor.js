@@ -272,22 +272,26 @@ async () => {
     }
     assert(status.textContent === "Сохранено в браузере", "confirmed draft after undo");
     const db = await new Promise((resolve,reject) => {
-        const request = indexedDB.open("cartoon-drafts", 1);
+        const request = indexedDB.open("cartoon-drafts-v2", 1);
         request.onsuccess = () => resolve(request.result);
         request.onerror = reject;
     });
     const saved = await new Promise((resolve,reject) => {
-        const tx = db.transaction(["list","data"]);
-        const request = tx.objectStore("list").index("scope").get("test/encode");
+        const tx = db.transaction(["projects","images","frames"]);
+        const request = tx.objectStore("projects").index("scope").get("test/encode");
         request.onsuccess = () => {
-            const frames = tx.objectStore("data").get([request.result.id,0]);
-            frames.onsuccess = () => resolve(frames.result);
+            const {id, order} = request.result;
+            const frame = tx.objectStore("frames").get([id,order[0]]);
+            frame.onsuccess = () => {
+                const image = tx.objectStore("images").get([id,frame.result.imageId]);
+                image.onsuccess = () => resolve(image.result);
+            };
         };
         tx.onabort = reject;
     });
     db.close();
-    assert(typeof saved === "string" && await pixels(PpaaaaaFormat.fromDataURL(saved)) === both.join(),
-        "v1 draft retains the restored first stroke and transparent pixels");
+    assert(saved instanceof Blob && await pixels(saved) === both.join(),
+        "Blob draft retains the restored first stroke and transparent pixels");
     race.remove();
     second.remove();
     first.remove();

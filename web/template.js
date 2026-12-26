@@ -100,9 +100,12 @@ const AnimateFXTemplate = (() => {
             <div class="info-panel">
                 <slot name="information"></slot>
                 <p id="draft-status" role="status"></p>
+                <p id="draft-warning" role="status"></p>
+                <button type="button" class="btn btn-secondary" id="draft-retry" hidden>Повторить сохранение</button>
+                <button type="button" class="btn btn-secondary" id="draft-fetch" hidden>Загрузить недостающие кадры</button>
                 <dialog id="draft-picker" class="bg-dark text-white rounded border-secondary">
                     <h5>Восстановить мульт?</h5>
-                    <p>Черновики хранятся в этом браузере.</p>
+                    <p>Новые черновики доступны только в новом редакторе. Старые копии сохранятся для отката.</p>
                     <div id="draft-list"></div>
                     <form method="dialog"><button class="btn btn-secondary">Продолжить без восстановления</button></form>
                 </dialog>

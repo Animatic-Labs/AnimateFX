@@ -31,7 +31,7 @@ class AnimateFXProject {
         return Object.freeze({frameId:this.#nextFrame++, image, background, originalIndex:image.originalIndex, revision:0});
     }
 
-    reset(images, backgrounds, index, {editableOriginal = false, draft = false} = {}) {
+    reset(images, backgrounds, index, {editableOriginal = false, draft = false, saved} = {}) {
         if (!images.length || images.length !== backgrounds.length ||
             !Number.isInteger(index) || index < 0 || index >= images.length) {
             throw new RangeError("Invalid project");
@@ -40,11 +40,34 @@ class AnimateFXProject {
         this.#generation++;
         if (!draft) this.#originals = new Map();
         if (editableOriginal) images.forEach((src, i) => this.#originals.set(src, i));
-        const records = images.map((src, i) =>
-            this.#frame(this.#image(src, editableOriginal ? i : this.#originals.get(src)), backgrounds[i]));
+        const restored = new Map();
+        const records = images.map((src, i) => {
+            if (!saved) return this.#frame(this.#image(src, editableOriginal ? i : null), backgrounds[i]);
+            const {frameId, imageId, missing} = saved[i];
+            this.#nextFrame = Math.max(this.#nextFrame, frameId + 1);
+            this.#nextImage = Math.max(this.#nextImage, imageId + 1);
+            // Stored IDs never authorize server references. Recheck bytes on publication.
+            if (src && !restored.has(imageId)) restored.set(imageId, Object.freeze({imageId,src,originalIndex:null}));
+            const image = src ? restored.get(imageId) : Object.freeze({imageId:null,src:null,missing});
+            return Object.freeze({frameId,image,background:backgrounds[i],revision:0});
+        });
         this.#restore(records, records[index].frameId, []);
         this.#undo = [];
         this.#clipboard = null;
+    }
+
+    get complete() { return this.ordered().every(frame => frame.image.src !== null); }
+
+    fillMissing(frame, src, background) {
+        if (frame.image.src !== null || this.#frames.get(frame.frameId) !== frame) return false;
+        const loaded = Object.freeze({...frame,image:this.#image(src),background});
+        this.#frames.set(frame.frameId, loaded);
+        // Undoing a local stroke must not discard an independently recovered PNG.
+        for (const state of this.#undo) {
+            const index = state.records.indexOf(frame);
+            if (index >= 0) state.records[index] = loaded;
+        }
+        return true;
     }
 
     #restore(records, active, recent) {
@@ -88,13 +111,14 @@ class AnimateFXProject {
     }
 
     remove() {
-        if (this.length <= 1) return false;
+        if (this.length <= 1 || !this.ordered().some(f => f !== this.current && f.image.src)) return false;
         this.#remember();
         const index = this.index;
         this.#order.splice(index, 1);
         this.#frames.delete(this.#active);
         this.#reads.delete(this.#active);
-        this.#active = this.#order[Math.min(index, this.length - 1)];
+        const remaining = this.#order.slice(index).concat(this.#order.slice(0,index).reverse());
+        this.#active = remaining.find(id => this.#frames.get(id).image.src);
         this.#recent = this.#recent.filter(id => id !== this.#active);
         return true;
     }
