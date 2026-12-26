@@ -30,6 +30,7 @@ class AnimateFXFrameLoader {
         return !this.#paused && (this.#running.size > 0 || this.#queue.size > 0);
     }
     get stopped() { return this.#terminal; }
+    hasError(index) { return this.#jobs.get(index)?.state === "error"; }
     get errors() { return [...this.#jobs.values()].filter(job => job.state === "error"); }
 
     #check(signal) {
@@ -41,14 +42,16 @@ class AnimateFXFrameLoader {
 
     checkSource(signal) { this.#check(signal); }
 
-    async #decode(frame, signal) {
+    async #decode(frame, signal, index) {
         if (this.#decoding >= 2) await new Promise(resolve => this.#waiting.push(resolve));
         this.#decoding++;
         try {
             this.#check(signal);
-            const thumb = await AnimateFXData.validate(frame, this.#meta, this.#callbacks.thumbnail);
+            await AnimateFXData.validate(frame, this.#meta, (bitmap, blob) => {
+                this.#check(signal);
+                return this.#callbacks.accept(bitmap, blob, index);
+            });
             this.#check(signal);
-            return thumb;
         } finally {
             this.#decoding--;
             this.#waiting.shift()?.();
@@ -65,11 +68,11 @@ class AnimateFXFrameLoader {
             try {
                 const frame = await AnimateFXData.waitFor(
                     this.#source.getFrame(index, child.signal), child.signal);
-                const thumbnail = await this.#decode(frame, child.signal);
+                await this.#decode(frame, child.signal, index);
                 if (this.#bytes + frame.image.size > PpaaaaaFormat.LIMITS.total)
                     throw Object.assign(new Error(), {code:"LIMIT_EXCEEDED"});
                 this.#bytes += frame.image.size;
-                return {image:frame.image,background:frame.background,thumbnail};
+                return {image:frame.image,background:frame.background};
             } catch (error) {
                 this.#check(signal);
                 if (["SOURCE_CHANGED","ACCESS_DENIED","LIMIT_EXCEEDED"].includes(error.code)) throw error;

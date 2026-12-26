@@ -13,7 +13,7 @@ const AnimateFXData = (() => {
         });
     }
 
-    async function validate(frame, meta, thumbnail) {
+    async function validate(frame, meta, accept) {
         const image = frame?.image;
         if (!(image instanceof Blob) || image.type !== "image/png" ||
             !["#000000","#ffffff"].includes(frame.background)) throw fault("FRAME_LOAD_FAILED");
@@ -24,18 +24,23 @@ const AnimateFXData = (() => {
             header.getUint32(16) !== meta.width || header.getUint32(20) !== meta.height)
             throw fault("FRAME_LOAD_FAILED");
         const bitmap = await createImageBitmap(image);
-        try { return thumbnail?.(bitmap); }
-        finally { bitmap.close(); }
+        let taken = false;
+        try {
+            if (bitmap.width !== meta.width || bitmap.height !== meta.height) throw fault("FRAME_LOAD_FAILED");
+            taken = accept?.(bitmap, image) === true;
+        } finally {
+            if (!taken) bitmap.close();
+        }
     }
 
-    async function read(input, local, limits, signal, loader = null) {
+    async function read(input, local, limits, signal, loader = null, accept) {
         const codec = PpaaaaaFormat;
         let meta, blobs;
         if (local) {
             if (!(input instanceof File)) throw fault("INVALID_FILE");
             if (input.size > codec.LIMITS.archive) throw fault("LIMIT_EXCEEDED");
             try {
-                const archive = await waitFor(codec.importFile(input, AFX_EDITOR.version), signal);
+                const archive = await waitFor(codec.importFile(input, AFX_EDITOR.version, accept), signal);
                 meta = archive.metadata;
                 blobs = archive.frames;
             } catch (error) {
@@ -71,7 +76,7 @@ const AnimateFXData = (() => {
             if (!local) {
                 try {
                     const frame = await waitFor(input.getFrame(index, signal), signal);
-                    await validate(frame, meta);
+                    await validate(frame, meta, (bitmap, blob) => accept?.(bitmap, blob, index));
                     image = frame.image;
                     if ((size += image.size) > codec.LIMITS.total) throw fault("LIMIT_EXCEEDED");
                     meta.frame_backgrounds[index] = frame.background;

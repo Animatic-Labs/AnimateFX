@@ -40,8 +40,10 @@ def measure(browser):
     session = page.context.new_cdp_session(page)
     size = page.evaluate(LOAD)
     page.wait_for_function(
-        "editor.shadowRoot.querySelectorAll('img.frame-thumb[src]')"
-        ".length === 12"
+        "editor.frameCount === 12 && editor.projectComplete && "
+        "editor.shadowRoot.querySelector('.frame-thumb.current') && "
+        "[...editor.shadowRoot.querySelectorAll('.frame-thumb')]"
+        ".every(img => img.complete && img.naturalWidth)"
     )
     page.wait_for_timeout(500)
     session.send("HeapProfiler.collectGarbage")

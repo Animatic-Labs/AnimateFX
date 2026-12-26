@@ -121,14 +121,48 @@ canvas {
     margin-left: 0;
     margin-right: 0;
 }
+.frames-strip:focus-visible {
+    outline: 2px solid var(--hw-pumpkin);
+    outline-offset: 2px;
+}
+.frame-track {
+    position: relative;
+    flex: none;
+    height: 41px;
+    overflow: clip;
+}
+.frame-slot {
+    position: absolute;
+    top: 2px;
+    width: 50px;
+    height: 37px;
+    cursor: pointer;
+}
+.frame-slot span {
+    position: absolute;
+    top: 0;
+    right: 0;
+    background: #f00;
+    color: white;
+    padding: 2px 4px;
+    border-radius: 2px;
+    font: bold 10px/1 sans-serif;
+    min-width: 16px;
+    text-align: center;
+}
+.frame-thumb[aria-disabled] {
+    border: 2px dashed orange;
+}
 .frame-thumb {
+    display: block;
+    box-sizing: border-box;
     width: 50px;
     height: 37px;
     object-fit: cover;
     border: 2px solid var(--bs-border-color);
     border-radius: 4px;
     cursor: pointer;
-    transition: 0.2s;
+    transition: border-color 0.2s;
     /* миниатюры прозрачные - фон своего кадра ставит editor.js */
     background: #fff;
 }

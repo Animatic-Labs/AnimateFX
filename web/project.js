@@ -16,7 +16,8 @@ class AnimateFXProject {
     #reads = new Map();
 
     get length() { return this.#order.length; }
-    get index() { return this.#order.indexOf(this.#active); }
+    indexOf(frameId) { return this.#order.indexOf(frameId); }
+    get index() { return this.indexOf(this.#active); }
     get current() { return this.#frames.get(this.#active); }
     get canPaste() { return this.#clipboard !== null; }
     get onion() { return this.#recent.map(id => this.#frames.get(id)); }

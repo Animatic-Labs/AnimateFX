@@ -14,8 +14,13 @@ def check(browser):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.goto((ROOT / "web/index.html").as_uri())
     page.wait_for_function("editor.ready")
-    script = ROOT / "tests/browser_progressive.js"
-    page.evaluate(script.read_text(encoding="utf-8"))
+    scripts = ("browser_progressive.js", "browser_cache.js",
+               "browser_timeline.js")
+    for name in scripts:
+        script = ROOT / "tests" / name
+        result = page.evaluate(script.read_text(encoding="utf-8"))
+        if result:
+            print(name, result)
     assert not errors, errors
     page.close()
 

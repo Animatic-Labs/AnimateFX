@@ -90,7 +90,10 @@ const AnimateFXTemplate = (() => {
                 </div>
 
                 <!-- Полоса кадров (миниатюры) -->
-                <div class="frames-strip" id="frames-strip"></div>
+                <div class="frames-strip" id="frames-strip" tabindex="0" role="listbox"
+                     aria-label="Кадры" aria-orientation="horizontal">
+                    <div class="frame-track" role="presentation"></div>
+                </div>
                 <p id="file-status" role="status" class="small"></p>
             </div>
         </div>

@@ -67,11 +67,16 @@ async () => {
     assert(!uploads && denied.every(r => r.reason?.code === "FRAME_LOAD_FAILED"),"partial guard");
     await wait(() => field("draft-status").textContent.includes("интернет"),"partial save");
     assert(!el.draftComplete,"partial marker");
+    const strip = field("frames-strip");
+    strip.scrollLeft = 899 * 59;
+    await wait(() => thumb(899),"window 900");
     thumb(899).click();
     assert(!el.editable && reads.length < 12 && pending.has(899),"priority jump");
     pending.get(899)();
     await wait(() => el.currentFrame === 899 && el.editable,"jump ready");
     assert(!pixel(),"no stroke on frame 900");
+    strip.scrollLeft = 0;
+    await wait(() => thumb(0),"window 1");
     thumb(0).click();
     await wait(() => el.editable && pixel(),"return");
     el.remove();

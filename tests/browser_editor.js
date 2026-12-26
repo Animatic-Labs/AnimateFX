@@ -123,7 +123,7 @@ async () => {
                 }
             }
         });
-        observer.observe(strip, {childList:true});
+        observer.observe(strip.querySelector(".frame-track"), {childList:true});
         return result;
     }
     const empty = document.createElement("animate-fx");
