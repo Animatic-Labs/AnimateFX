@@ -112,6 +112,35 @@ async () => {
             el.remove();
             assert((await rows()).length === 3,"backup does not fork without edits");
         },
+        async interruptedStroke() {
+            const area = "artist/stroke";
+            await store.save(db,area,{meta,index:0,records:[{frameId:1,imageId:1,src:png}]},null,limits);
+            await mount("stroke");
+            await choose();
+            const surface = field("draw-canvas");
+            const rect = surface.getBoundingClientRect();
+            const row = async () => (await store.list(db,area))[0];
+            for (const [step,y] of [["blur",0.5],["pagehide",0.7],["disconnect",0.9]]) {
+                const before = await row();
+                for (const [type,x] of [["mousedown",0.25],["mousemove",0.75]]) {
+                    surface.dispatchEvent(new MouseEvent(type,{
+                        clientX:rect.left+rect.width*x,clientY:rect.top+rect.height*y
+                    }));
+                }
+                // No mouseup. Exercise the same flush used on tab changes and teardown.
+                if (step === "disconnect") el.remove();
+                else window.dispatchEvent(new Event(step));
+                await wait(async () => (await row()).version !== before.version,step);
+                const stored = await read(await row());
+                const bitmap = await createImageBitmap(stored.images[0]);
+                const ctx = canvas.getContext("2d");
+                ctx.clearRect(0,0,90,60);
+                ctx.drawImage(bitmap,0,0);
+                bitmap.close();
+                assert(ctx.getImageData(45,60*y,1,1).data[3], "stroke retained " + step);
+                await fails(store.remove(db,area,before));
+            }
+        },
         async partial() {
             const area = "artist/partial";
             const source = {id:"partial",revision:"r1",count:2};

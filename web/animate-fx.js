@@ -91,7 +91,7 @@ const AnimateFXData = (() => {
         return {meta, images};
     }
 
-    async function send(transport, meta, plan, signal, progress) {
+    async function send(transport, meta, plan, signal, progress, baseRevision) {
         const {frame_backgrounds:frameBackgrounds, ...fields} = meta;
         const metadata = {...fields, frameBackgrounds};
         const {refs:frames, uploads} = plan;
@@ -124,9 +124,18 @@ const AnimateFXData = (() => {
             }
         }
         signal.throwIfAborted();
-        const reply = await waitFor(transport.finish({batch,frames,metadata,signal}), signal);
+        const request = {batch,frames,metadata,signal};
+        if (baseRevision) request.baseRevision = baseRevision;
+        const reply = await waitFor(transport.finish(request), signal);
         if (reply?.verifiedFrames !== frameCount) throw fault("PUBLISH_FAILED");
-        return {verifiedFrames:frameCount};
+        const result = {verifiedFrames:frameCount};
+        if (baseRevision && reply.baseRevision !== undefined) {
+            const next = reply.baseRevision;
+            if (typeof next !== "string" || !next.trim() || next.length > 256 || next === baseRevision)
+                throw fault("PUBLISH_FAILED");
+            result.baseRevision = next;
+        }
+        return result;
     }
     return Object.freeze({read, send, validate, waitFor});
 })();
@@ -184,7 +193,7 @@ class AnimateFX extends HTMLElement {
     get ready() { return this.#ready; }
     get version() { return AFX_EDITOR.version; }
     get formatVersion() { return PpaaaaaFormat.FORMAT_VERSION; }
-    get apiVersion() { return "1.2"; }
+    get apiVersion() { return "1.3"; }
     get loadingMode() { return this.#config.loadingMode; }
     set loadingMode(v) { this.#set("loadingMode", v, ["complete","progressive"].includes(v), true); }
     get editable() { return this.ready && this.#engine.editable; }

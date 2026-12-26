@@ -282,7 +282,8 @@ function createDrafts({newCache, automatic, restored, recoverMissing, field, con
     function checkpoint(force = false) {
         if (!db || finished || drawing() || (!force && (blocked() || !dirty()))) return;
         const next = snapshot();
-        const matches = saved => saved?.index === next.index && same(saved, next);
+        const matches = saved => saved?.index === next.index && same(saved, next) &&
+            JSON.stringify(saved.source) === JSON.stringify(next.source);
         if (matches(queued)) return;
         if (!queued && matches(previous)) {
             if (previous.row) confirmed(next);

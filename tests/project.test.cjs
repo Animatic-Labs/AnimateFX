@@ -113,3 +113,26 @@ test("copies and undo share a pending PNG across later edits", async () => {
     assert.equal(p.current.image, p.at(1).image);
     assert.deepEqual(await plan, {refs:[0,-1,-1,2], uploads:[blob]});
 });
+
+test("confirmed five-frame snapshot supersedes old indexes through move, paste and undo", () => {
+    const p = new Project();
+    p.reset(["A","B","C","D","E"], Array(5).fill("white"),2,{editableOriginal:true});
+    p.copy();
+    p.draw("new");
+    const records = p.ordered().map(f => f.image);
+    assert.deepEqual(p.publicationPlan(), {refs:[0,1,-1,3,4],uploads:["new"]});
+    p.move(p.current.frameId,0);
+    p.confirmPublication(records,records.map(r => r.src));
+    assert.deepEqual(p.publicationPlan().refs,[2,0,1,3,4]);
+    p.insert("empty");
+    p.paste();
+    assert.deepEqual(p.publicationPlan(), {refs:[2,-1,0,1,3,4],uploads:["C"]});
+    p.undo();
+    assert.deepEqual(p.publicationPlan().refs,[2,-1,0,1,3,4]);
+    p.undo();
+    p.undo();
+    p.undo();
+    assert.deepEqual(p.publicationPlan(), {refs:[0,1,-1,3,4],uploads:["C"]});
+    p.confirmPublication([],[]);
+    assert.deepEqual(p.publicationPlan().refs,[-1,-2,-3,-4,-5]);
+});

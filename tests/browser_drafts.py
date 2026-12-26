@@ -26,6 +26,7 @@ def check(browser):
     first.evaluate("draftTests.verifyBranches()")
     other.evaluate("draftTests.oldTab()")
     first.evaluate("draftTests.verifyLegacy()")
+    first.evaluate("draftTests.interruptedStroke()")
     first.evaluate("draftTests.partial()")
     first.evaluate("draftTests.failures()")
     assert not errors, errors

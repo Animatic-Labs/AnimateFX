@@ -67,3 +67,35 @@ test("different Blobs reuse identical bytes only, including after draft restore"
     assert.equal(await match(new Blob(["abd"]), data), -1);
     assert.equal(await match(new Blob(["xyz"]), data), null);
 });
+
+test("an interrupted begin or permanent part failure never reaches finish", async () => {
+    for (const step of ["begin","part"]) {
+        const calls = [];
+        const transport = {
+            async begin() {
+                calls.push("begin");
+                if (step === "begin") throw Error("offline");
+                return {batch:"id"};
+            },
+            async part() { calls.push("part"); throw Error("offline"); },
+            async finish() { calls.push("finish"); }
+        };
+        await assert.rejects(api.send(transport,metadata,plan,new AbortController().signal,()=>{}),/offline/);
+        assert.deepEqual(calls,step === "begin" ? ["begin"] : ["begin","part"]);
+    }
+});
+
+test("only an authorized edit may accept a different confirmed base revision", async () => {
+    let next = "r2";
+    const transport = {
+        async begin() {return {batch:"id"};},
+        async part() {return {part:0};},
+        async finish() {return {verifiedFrames:3,baseRevision:next};}
+    };
+    const send = revision => api.send(transport,metadata,plan,new AbortController().signal,()=>{},revision);
+    assert.equal((await send("r1")).baseRevision,"r2");
+    assert.equal((await send()).baseRevision,undefined);
+    for (next of ["r1","",null," ".repeat(257)]) {
+        await assert.rejects(send("r1"), error => error.code === "PUBLISH_FAILED");
+    }
+});

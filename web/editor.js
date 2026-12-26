@@ -826,7 +826,9 @@ confirmSave.addEventListener("click", () => {
     saveError.classList.add("d-none");
     api.publish().then(() => dialog.close()).catch(error => {
         if (error.name !== "AbortError")
-            failSave("Не удалось опубликовать мульт. Проверьте данные и соединение.");
+            failSave(error.code === "SOURCE_CHANGED"
+                ? "Не удалось опубликовать мульт. Сравните правки с новой версией в другой вкладке."
+                : "Не удалось опубликовать мульт. Проверьте статус записи и черновика перед повтором.");
     });
 });
 
@@ -1198,7 +1200,11 @@ async function restoreState({images,meta,index,records,source}, signal, prepared
         source.id === config.draftContext.project && source.revision === initialSource.revision &&
         source.count === initialSource.frameCount && meta.width === initialSource.width &&
         meta.height === initialSource.height && images.includes(null) && !loader?.stopped;
+    const trusted = sourceOriginal && source && initialSource &&
+        source.id === config.draftContext.project && source.revision === initialSource.revision &&
+        source.count === initialSource.frameCount;
     replaceState(images, meta, index, prepared, {draft:true, saved:records});
+    sourceOriginal = !!trusted;
     if (resume) {
         loader = createLoader(initialSource);
         loader.start(project.ordered());
@@ -1333,19 +1339,42 @@ async function publish() {
         if (!config.features.publish || !config.transport) throw fault("FEATURE_DISABLED");
         const sent = checkedSnapshot();
         const state = revision;
-        const plan = project.encodedPlan(AnimateFXFrames.match);
+        const plan = project.publicationPlan();
+        const baseRevision = sourceOriginal ? sent.source?.revision : undefined;
         controller = publication = new AbortController();
         const {signal} = controller;
         confirmSave.disabled = true;
         drafts.checkpoint(true);
         const frameCount = sent.images.length;
         emit("publish-start", {frameCount});
-        const result = await AnimateFXData.send(config.transport, sent.meta, await plan, signal, detail => {
+        const blobs = await AnimateFXData.waitFor(Promise.all(sent.images), signal);
+        let total = 0;
+        for (const blob of blobs) {
+            if (!(blob instanceof Blob) || !blob.size || blob.type !== "image/png")
+                throw fault("FRAME_LOAD_FAILED");
+            if (blob.size > PpaaaaaFormat.LIMITS.frame || (total += blob.size) > PpaaaaaFormat.LIMITS.total)
+                throw fault("LIMIT_EXCEEDED");
+        }
+        const encoded = await AnimateFXData.waitFor(project.encodedPlan(AnimateFXFrames.match, plan), signal);
+        const result = await AnimateFXData.send(config.transport, sent.meta, encoded, signal, detail => {
             if (publication !== controller || signal.aborted) return;
             setSaveProgress("PNG " + (detail.index + 1) + " / " + detail.total + " · " + detail.percent + "%");
             emit("publish-progress", detail);
-        });
+        }, baseRevision);
         signal.throwIfAborted();
+        // Only the frozen snapshot was written. Edits made while waiting
+        // still point at their own immutable images, including through undo.
+        if (sourceOriginal && result.baseRevision) {
+            project.confirmPublication(sent.records, blobs);
+            draftSource = {...sent.source, revision:result.baseRevision, count:frameCount};
+        } else {
+            // Even a legacy draft may have matched bytes of the previous
+            // original. Never reuse that lookup table after a successful save.
+            project.confirmPublication([], []);
+            if (sourceOriginal) draftSource = null;
+            sourceOriginal = false;
+        }
+        initialSource = null;
         if (state === revision && drafts.same(sent, snapshot()) && !drawing) {
             await drafts.published();
             signal.throwIfAborted();
@@ -1363,6 +1392,10 @@ async function publish() {
         return result;
     } catch (error) {
         if (controller?.signal.aborted) throw controller.signal.reason;
+        if (controller) {
+            stopDrawing();
+            drafts.checkpoint(true);
+        }
         throw report("publish", error, "PUBLISH_FAILED");
     } finally {
         if (controller && publication === controller) {

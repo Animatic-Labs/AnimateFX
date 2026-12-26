@@ -18,7 +18,7 @@ async () => {
     const root = first.shadowRoot;
     const btn = id => root.getElementById(id);
     assert(!document.getElementById("draw-canvas") && root.mode === "open", "shadow");
-    assert(first.apiVersion === "1.2" && first.formatVersion === "1.0", "version");
+    assert(first.apiVersion === "1.3" && first.formatVersion === "1.0", "version");
     assert(first.defaultBackground === "#ffffff", "white by default");
     second.defaultBackground = "#000000";
     assert(second.shadowRoot.querySelector(".ink-color").dataset.color === "#ffffff", "adaptive ink");
@@ -58,6 +58,28 @@ async () => {
     }
     const source = {width:3000,height:2000,fps:12,frameCount:1,metadata:{title:"Source"},
         async getFrame() { return {image:archive.frames[0],background:"#ffffff"}; }};
+    const foreign = document.createElement("animate-fx");
+    foreign.draftContext = {owner:"test",project:"fork"};
+    let negativePlans = 0;
+    foreign.transport = {
+        async begin() {return {batch:"new"};},
+        async part({index}) {return {part:index};},
+        async finish({frames,baseRevision}) {
+            assert(!baseRevision && frames.every(index => index < 0),"no source rights");
+            negativePlans++;
+            return {verifiedFrames:frames.length,baseRevision:"untrusted"};
+        }
+    };
+    await mount(foreign);
+    await foreign.loadProject({...source,revision:"parent",editableOriginal:false});
+    await foreign.publish();
+    await foreign.publish();
+    await foreign.loadProject({...source,revision:"own",editableOriginal:true});
+    await foreign.importFile(file);
+    await foreign.publish();
+    await foreign.publish();
+    assert(negativePlans === 4,"import and continuation stay independent");
+    foreign.remove();
     const slow = rejects(first.loadProject({...source,getFrame:()=>new Promise(()=>{})}),"AbortError");
     await first.loadProject(source);
     await slow;
@@ -263,6 +285,7 @@ async () => {
     surface.toBlob = callback => callback(null);
     stroke(0.20);
     await rejects(race.exportFile(), "INVALID_FILE");
+    await rejects(race.publish(), "PUBLISH_FAILED");
     assert(race.dirty, "failed encode keeps dirty flag");
     race.undo();
     await race.exportFile();
