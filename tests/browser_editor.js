@@ -187,6 +187,21 @@ async () => {
     await edit.publish();
     assert(!edit.dirty && !edit.publishing, "published");
     edit.remove();
+    await first.loadProject({...source, frameCount:2}, {discardChanges:true});
+    const ids = () => [...root.querySelectorAll(".frame-thumb")].map(el => el.dataset.frameId);
+    const [left, right] = ids();
+    assert(left && right && left !== right, "distinct IDs for identical images");
+    btn("draw-canvas").focus();
+    btn("draw-canvas").dispatchEvent(new KeyboardEvent("keydown", {
+        code:"ArrowRight", shiftKey:true, bubbles:true, composed:true
+    }));
+    assert(first.currentFrame === 1 && ids().join() === [right,left].join(), "move active frame");
+    btn("delete-frame").click();
+    assert(first.frameCount === 1 && ids()[0] === right, "delete moved frame");
+    first.undo();
+    assert(first.currentFrame === 1 && ids().join() === [right,left].join(), "restore moved frame");
+    first.undo();
+    assert(first.currentFrame === 0 && ids().join() === [left,right].join(), "restore order");
     second.remove();
     first.remove();
 }

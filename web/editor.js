@@ -18,9 +18,8 @@ let drawing = false;
 // Theme changes must never recolour an imported, restored or edited frame.
 let pristine = true;
 
-let frames = [];
-let currentFrameIndex = -1;
-let history = []; // история предыдущих кадров (макс. 3)
+const project = new AnimateFXProject();
+let displayedImage = null;
 
 let currentTool = 'pencil';
 let currentColor = '#000000';
@@ -51,12 +50,9 @@ const modalTitleInput = field('modal-title');
 const bgToggleBtn = field('bg-toggle');
 const inkBtn = root.querySelector('.color-btn.ink-color');
 
-// Фон каждого кадра (#000000 / #ffffff), параллельно frames. Кадры
-// прозрачные - фон только подкладывается под них (холст, миниатюры, а на
-// сервере - сборка GIF).
 const BLACK = '#000000';
 const WHITE = '#ffffff';
-let frameBgs = [];
+
 
 // ========== Вспомогательные функции ==========
 
@@ -66,7 +62,7 @@ function contrastColor(bg) {
 }
 
 function currentBg() {
-    return frameBgs[currentFrameIndex] || WHITE;
+    return project.current?.background ?? WHITE;
 }
 
 function selectColor(color) {
@@ -117,13 +113,12 @@ function loadImage(src) {
     });
 }
 
-// Сохранить текущее состояние drawCanvas в frames
-function saveCurrentFrame(changed = false) {
-    // Switching or saving untouched frames must preserve the original PNG bytes.
-    if (!changed && !drawing) return;
-    if (currentFrameIndex >= 0 && currentFrameIndex < frames.length) {
-        frames[currentFrameIndex] = drawCanvas.toDataURL();
-    }
+// Commit one stroke or background change as one undoable edit.
+function saveCurrentFrame(background = currentBg()) {
+    project.draw(drawCanvas.toDataURL(), background);
+    displayedImage = project.current.image;
+    markChanged();
+    updateCurrentThumbnail();
 }
 
 // ========== Миниатюры кадров ==========
@@ -133,70 +128,67 @@ function saveCurrentFrame(changed = false) {
 // нарисованным.
 const THUMB_W = 120;
 const THUMB_H = 80;
-const thumbCache = new Map();  // кадр (dataURL) -> миниатюра (dataURL)
+const thumbCache = new Map();  // imageId -> миниатюра (dataURL)
 const thumbCanvas = document.createElement('canvas');
 thumbCanvas.width = THUMB_W;
 thumbCanvas.height = THUMB_H;
 const thumbCtx = thumbCanvas.getContext('2d');
 let thumbQueue = Promise.resolve();
+let alive = new Set();
 let thumbGeneration = 0;
 
 // Миниатюры делаются по одной, в очереди: распаковывать сотни
 // полноразмерных кадров разом - тот же удар по памяти.
-function thumbnailFor(frame) {
-    if (thumbCache.has(frame)) return Promise.resolve(thumbCache.get(frame));
+function thumbnailFor({imageId, src}) {
+    if (thumbCache.has(imageId)) return Promise.resolve(thumbCache.get(imageId));
     const generation = thumbGeneration;
     thumbQueue = thumbQueue.then(async () => {
-        if (generation !== thumbGeneration || thumbCache.has(frame)) return;
+        if (generation !== thumbGeneration || !alive.has(imageId) || thumbCache.has(imageId)) return;
         const img = new Image();
         await new Promise(resolve => {
             img.onload = resolve;
             img.onerror = resolve;  // битый кадр не должен вешать очередь
-            img.src = frame;
+            img.src = src;
         });
-        if (generation !== thumbGeneration || !img.naturalWidth) return;
+        if (generation !== thumbGeneration || !alive.has(imageId) || !img.naturalWidth) return;
         thumbCtx.clearRect(0, 0, THUMB_W, THUMB_H);
         thumbCtx.drawImage(img, 0, 0, THUMB_W, THUMB_H);
-        thumbCache.set(frame, thumbCanvas.toDataURL());
+        thumbCache.set(imageId, thumbCanvas.toDataURL());
     });
-    return thumbQueue.then(() => thumbCache.get(frame));
+    return thumbQueue.then(() => thumbCache.get(imageId));
 }
 
-function setThumb(img, frame) {
-    img._frame = frame;  // к моменту готовности кадр в этом <img> мог смениться
-    const cached = thumbCache.get(frame);
+function setThumb(img, image) {
+    img.dataset.imageId = image.imageId;
+    const cached = thumbCache.get(image.imageId);
     if (cached) {
         img.src = cached;
         return;
     }
-    img.removeAttribute('src');
-    thumbnailFor(frame).then(thumb => {
-        if (thumb && img._frame === frame) img.src = thumb;
+    img.removeAttribute("src");
+    thumbnailFor(image).then(thumb => {
+        if (thumb && img.dataset.imageId === String(image.imageId)) img.src = thumb;
     });
 }
 
-// Убрать из кэша миниатюры кадров, которых больше нет (каждый штрих
-// создаёт новый кадр - без чистки кэш держал бы все старые версии)
 function pruneThumbCache() {
-    const alive = new Set(frames);
-    for (const frame of thumbCache.keys()) {
-        if (!alive.has(frame)) thumbCache.delete(frame);
+    alive = new Set(project.ordered().map(frame => frame.image.imageId));
+    for (const id of thumbCache.keys()) {
+        if (!alive.has(id)) thumbCache.delete(id);
     }
 }
 
-// Обновление миниатюры текущего кадра
 function updateCurrentThumbnail() {
-    // Reuse the decoded drawing layer instead of decoding a full PNG per stroke.
-    const src = frames[currentFrameIndex];
+    const {image, frameId} = project.current;
     pruneThumbCache();
-    if (src && !thumbCache.has(src)) {
+    if (!thumbCache.has(image.imageId)) {
         thumbCtx.clearRect(0, 0, THUMB_W, THUMB_H);
         thumbCtx.drawImage(drawCanvas, 0, 0, THUMB_W, THUMB_H);
-        thumbCache.set(src, thumbCanvas.toDataURL());
+        thumbCache.set(image.imageId, thumbCanvas.toDataURL());
     }
-    const thumb = root.querySelector(`.frame-thumb[data-index="${currentFrameIndex}"]`);
+    const thumb = root.querySelector(`.frame-thumb[data-frame-id="${frameId}"]`);
     if (thumb) {
-        setThumb(thumb, frames[currentFrameIndex]);
+        setThumb(thumb, image);
         thumb.style.background = currentBg();
     }
 }
@@ -205,7 +197,7 @@ function updateCurrentThumbnail() {
 function updateFramesUI() {
     pruneThumbCache();
     framesStrip.innerHTML = '';
-    frames.forEach((frame, index) => {
+    project.ordered().forEach((frame, index) => {
         // Создаём контейнер для миниатюры и номера
         let container = document.createElement('div');
         container.style.position = 'relative';
@@ -214,11 +206,12 @@ function updateFramesUI() {
 
         // Миниатюра
         let img = document.createElement('img');
-        setThumb(img, frame);
+        setThumb(img, frame.image);
+        img.dataset.frameId = frame.frameId;
         img.className = 'frame-thumb';
-        img.style.background = frameBgs[index];
+        img.style.background = frame.background;
         img.dataset.index = index;
-        if (index === currentFrameIndex) img.classList.add('current');
+        if (frame === project.current) img.classList.add('current');
 
         // Номер кадра
         let number = document.createElement('span');
@@ -243,46 +236,12 @@ function updateFramesUI() {
         // Обработчик клика на контейнер
         container.addEventListener('click', async () => {
             if (playing || fileBusy || !initialized) return;
-            if (currentFrameIndex !== index) {
-                saveCurrentFrame();
-                updateHistory(index);
-                currentFrameIndex = index;
-                await loadCurrentFrame();
-                await drawOnionSkin();
-                updateFramesUI();
-            }
+            stopDrawing();
+            if (project.select(frame.frameId)) await showCurrent();
         });
 
         framesStrip.appendChild(container);
     });
-}
-
-// ========== Работа с историей ==========
-
-// Обновление истории при выборе нового кадра
-function updateHistory(newIndex) {
-    const oldIndex = currentFrameIndex;
-    if (oldIndex === newIndex || oldIndex === -1) return;
-
-    history.unshift(oldIndex);
-    // Убираем дубликаты
-    history = history.filter((value, idx, self) => self.indexOf(value) === idx);
-    // Ограничиваем длину 3
-    if (history.length > 3) history = history.slice(0, 3);
-}
-
-// Коррекция истории после вставки кадра (все индексы >= startIdx увеличиваются на 1)
-function adjustHistoryAfterInsert(startIdx) {
-    history = history.map(idx => idx >= startIdx ? idx + 1 : idx);
-}
-
-// Коррекция истории после удаления кадра (индексы > deleteIdx уменьшаются на 1, равные удаляются)
-function adjustHistoryAfterDelete(deleteIdx) {
-    history = history.map(idx => {
-        if (idx > deleteIdx) return idx - 1;
-        if (idx === deleteIdx) return -1;
-        return idx;
-    }).filter(idx => idx !== -1);
 }
 
 // ========== Работа с фоновыми слоями (луковая шелуха) ==========
@@ -326,10 +285,8 @@ async function drawOnionSkin() {
     bgCtx.fillRect(0, 0, bgCanvas.width, bgCanvas.height);
 
     // Рисуем кадры из истории с нужной прозрачностью
-    for (let i = 0; i < history.length; i++) {
-        const idx = history[i];
-        if (idx < 0 || idx >= frames.length) continue;
-        const img = await loadImage(frames[idx]);
+    for (const [i, frame] of project.onion.entries()) {
+        const img = await loadImage(frame.image.src);
         if (generation !== onionGeneration) return;
         if (i === 0) bgCtx.globalAlpha = 0.5;      // слой 0 (50%)
         else if (i === 1) bgCtx.globalAlpha = 0.25; // слой -1 (25%)
@@ -343,22 +300,29 @@ async function drawOnionSkin() {
 
 let frameLoadGeneration=0;
 async function loadCurrentFrame() {
-    if (currentFrameIndex < 0 || currentFrameIndex >= frames.length) return;
-    const generation=++frameLoadGeneration;
-    const src=frames[currentFrameIndex];
-    const img = await loadImage(src);
-    if(generation!==frameLoadGeneration || frames[currentFrameIndex]!==src) return;
+    const frame = project.current;
+    if (!frame) return false;
+    const generation = ++frameLoadGeneration;
+    if (displayedImage === frame.image) return true;
+    const img = await project.decode(frame.frameId, loadImage);
+    if (!img || generation !== frameLoadGeneration || project.current !== frame || playing) return false;
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
     drawCtx.drawImage(img, 0, 0, drawCanvas.width, drawCanvas.height);
+    displayedImage = frame.image;
+    return true;
+}
+
+async function showCurrent() {
+    updateFramesUI();
+    if (await loadCurrentFrame()) await drawOnionSkin();
 }
 
 // ========== Инициализация ==========
 
 async function initBlankProject() {
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
-    frames.push(drawCanvas.toDataURL());
-    frameBgs = [config.defaultBackground];
-    currentFrameIndex = 0;
+    project.reset([drawCanvas.toDataURL()], [config.defaultBackground], 0);
+    displayedImage = project.current.image;
     await drawOnionSkin();
     updateFramesUI();
     initialized = true;
@@ -379,9 +343,8 @@ function getCanvasCoords(e) {
 
 function startDrawing(e) {
     drawCanvas.focus({preventScroll:true});
-    if (fileBusy || !initialized || playing) return;
+    if (fileBusy || !initialized || playing || displayedImage !== project.current.image) return;
     drawing = true;
-    pushState()
     cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
     const coords = getCanvasCoords(e);
     if (currentTool === 'eraser') {
@@ -410,9 +373,7 @@ function stopDrawing() {
         drawing = false;
         drawCtx.closePath();
         drawCtx.globalCompositeOperation = 'source-over';
-        saveCurrentFrame(true);
-        markChanged();
-        updateCurrentThumbnail();
+        saveCurrentFrame();
         if (lastMouseCoords) {
             drawCursor(lastMouseCoords.x, lastMouseCoords.y);
         }
@@ -441,77 +402,43 @@ drawCanvas.addEventListener('mouseout', () => {
 
 addFrameBtn.addEventListener('click', async (e) => {
     if (playing || fileBusy || !initialized) return;
-    if (frames.length >= config.limits.maxFrames) {
+    if (project.length >= config.limits.maxFrames) {
         alert('Достигнут лимит кадров. Нельзя добавить новый кадр.');
         return;
     }
-    pushState()
-    markChanged();
-    saveCurrentFrame();
+    stopDrawing();
+    ++frameLoadGeneration;
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
-    const emptyFrame = drawCanvas.toDataURL();
-    const oldIdx = currentFrameIndex;
-    const newBg = currentBg();  // новый кадр - на фоне текущего
-
-    if (e.ctrlKey) {
-        // Вставить перед текущим кадром (Ctrl)
-        frames.splice(oldIdx, 0, emptyFrame);
-        frameBgs.splice(oldIdx, 0, newBg);
-        adjustHistoryAfterInsert(oldIdx); // сдвигаем индексы в истории
-        // Добавляем старый кадр (теперь он на позиции oldIdx+1) в историю
-        history.unshift(oldIdx + 1);
-        // Убираем дубликаты и ограничиваем 3
-        history = [...new Set(history)];
-        if (history.length > 3) history = history.slice(0, 3);
-        currentFrameIndex = oldIdx; // новый кадр становится текущим
-    } else {
-        // Вставить после текущего кадра
-        frames.splice(oldIdx + 1, 0, emptyFrame);
-        frameBgs.splice(oldIdx + 1, 0, newBg);
-        adjustHistoryAfterInsert(oldIdx); // сдвигаем индексы в истории
-        // Добавляем старый кадр (он остаётся на позиции oldIdx) в историю
-        history.unshift(oldIdx);
-        history = [...new Set(history)];
-        if (history.length > 3) history = history.slice(0, 3);
-        currentFrameIndex = oldIdx + 1; // переключаемся на новый кадр
-    }
-
-    await loadCurrentFrame();
-    await drawOnionSkin();
+    project.insert(drawCanvas.toDataURL(), e.ctrlKey);
+    displayedImage = project.current.image;
+    markChanged();
     updateFramesUI();
+    await drawOnionSkin();
 });
 
-deleteFrameBtn.addEventListener('click', async () => {
+deleteFrameBtn.addEventListener("click", async () => {
     if (playing || fileBusy || !initialized) return;
-    pushState()
-    if (frames.length <= 1) {
-        alert('Нельзя удалить единственный кадр');
+    stopDrawing();
+    if (!project.remove()) {
+        alert("Нельзя удалить единственный кадр");
         return;
     }
-    saveCurrentFrame();
-    const oldIdx = currentFrameIndex;
     markChanged();
-    frames.splice(oldIdx, 1);
-    frameBgs.splice(oldIdx, 1);
-    if (currentFrameIndex >= frames.length) {
-        currentFrameIndex = frames.length - 1;
-    }
-    adjustHistoryAfterDelete(oldIdx);
-    await loadCurrentFrame();
-    await drawOnionSkin();
-    updateFramesUI();
+    await showCurrent();
 });
 
 // ========== Предпросмотр ==========
 
 async function drawPreviewFrame(index,generation) {
-    const img = await loadImage(frames[index]);
+    const frame = project.at(index);
+    const img = await loadImage(frame.image.src);
     if (!playing || generation!==previewGeneration) return false;
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
     drawCtx.drawImage(img, 0, 0, drawCanvas.width, drawCanvas.height);
     // Скрываем шелуху, очистив bgCanvas и залив его фоном этого кадра
     bgCtx.clearRect(0, 0, bgCanvas.width, bgCanvas.height);
-    bgCtx.fillStyle = frameBgs[index];
+    bgCtx.fillStyle = frame.background;
+    displayedImage = frame.image;
     bgCtx.fillRect(0, 0, bgCanvas.width, bgCanvas.height);
     return true;
 }
@@ -525,7 +452,7 @@ previewBtn.addEventListener('click', () => {
 });
 
 function startPreview() {
-    if (frames.length < 1 || fileBusy || playing) return;
+    if (project.length < 1 || fileBusy || playing) return;
     fps = Math.min(config.limits.maxFps, Math.max(1, Number(field('modal-fps').value) || 10));
     playing = true;
     previewBtn.querySelector("path").setAttribute("d","M8 4V20M16 4V20");
@@ -538,9 +465,9 @@ function startPreview() {
         if(pending) return;
         pending=true;
         try {
-            const next=(currentFrameIndex+1)%frames.length;
+            const next=(project.index+1)%project.length;
             if(await drawPreviewFrame(next,generation)) {
-                currentFrameIndex=next; updateFramesUI();
+                project.select(project.at(next).frameId, false); updateFramesUI();
             }
         } catch(error) { stopPreview(); alert(error.message); }
         finally {pending=false;}
@@ -602,13 +529,11 @@ colorBtns.forEach(btn => {
 // становится белым на чёрном).
 bgToggleBtn.addEventListener('click', async () => {
     if (playing || fileBusy || !initialized) return;
-    pushState();
+    if (displayedImage !== project.current.image) return;
+    stopDrawing();
     const oldBg = currentBg();
     recolorInk(contrastColor(oldBg), oldBg);
-    markChanged();
-    frameBgs[currentFrameIndex] = contrastColor(oldBg);
-    saveCurrentFrame(true);
-    updateCurrentThumbnail();
+    saveCurrentFrame(contrastColor(oldBg));
     await drawOnionSkin();
 });
 
@@ -617,7 +542,7 @@ bgToggleBtn.addEventListener('click', async () => {
 saveBtn.addEventListener('click', async () => {
     if (!initialized || fileBusy) return;
     if (playing) { stopPreview(); await loadCurrentFrame(); }
-    saveCurrentFrame();
+    stopDrawing();
     // прошлая ошибка сохранения не должна висеть при новой попытке
     saveError.classList.add("d-none");
     saveProgress.classList.add("d-none");
@@ -649,30 +574,6 @@ function failSave(text) {
     saveError.classList.remove('d-none');
 }
 
-// A nonnegative reference selects a saved frame. -1, -2, ... select new PNGs.
-function publicationPlan(images, original) {
-    const known = new Map(original.map((src, index) => [src, index]));
-    const uploads = [];
-    const refs = images.map(src => {
-        if (!known.has(src)) known.set(src, -uploads.push(src));
-        return known.get(src);
-    });
-    return {refs, uploads};
-}
-
-let undoStack = [];
-const MAX_UNDO = 20; // ограничим глубину
-
-function pushState() {
-    pristine = false;
-    // Сохраняем копии frames и их фонов (массивы строк)
-    const state = { frames: frames.slice(), bgs: frameBgs.slice(), index:currentFrameIndex };
-    undoStack.push(state);
-    if (undoStack.length > MAX_UNDO) {
-        undoStack.shift();
-    }
-}
-
 // ========== Полноэкранный режим ==========
 
 async function toggleFullscreen() {
@@ -690,6 +591,18 @@ root.addEventListener("keydown", (e) => {
     if (fileBusy || !initialized || playing || drawing) return;
     if (e.composedPath().some(node => node.isContentEditable ||
         ["INPUT","TEXTAREA","SELECT","DIALOG"].includes(node.tagName))) return;
+
+    if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
+        (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
+        e.preventDefault();
+        const to = project.index + (e.code === "ArrowLeft" ? -1 : 1);
+        if (project.move(project.current.frameId, to)) {
+            markChanged();
+            updateFramesUI();
+            framesStrip.querySelector(".current")?.scrollIntoView({block:"nearest", inline:"nearest"});
+        }
+        return;
+    }
 
     // Клавиша F (полноэкранный режим)
     if (e.code === 'KeyF' && !e.ctrlKey && !e.metaKey) {
@@ -747,52 +660,23 @@ root.addEventListener("keydown", (e) => {
 });
 
 function undo() {
-    if (undoStack.length === 0) return;
-    const state = undoStack.pop(); // восстанавливаем предыдущее состояние
+    stopDrawing();
+    if (!project.undo()) return;
     markChanged();
-    currentFrameIndex = state.index;
-    history = [];
-    frames = state.frames.slice();
-    frameBgs = state.bgs.slice();
-    if (currentFrameIndex >= frames.length) currentFrameIndex = frames.length - 1;
-    loadCurrentFrame().then(() => {
-        drawOnionSkin();
-        updateCurrentThumbnail();
-        updateFramesUI(); // обновляем миниатюры и подсветку текущего кадра
-    });
+    showCurrent();
 }
 
-// ========== Добавление горячих клавиш C (копировать) и V (вставить) ==========
-
-// Переменная для скопированного кадра
-let copiedFrame = null;
-
 function copyFrame() {
-    if (currentFrameIndex < 0 || currentFrameIndex >= frames.length) return;
-    copiedFrame = { image: frames[currentFrameIndex], bg: currentBg() };
-    // Можно добавить визуальный фидбек (например, всплывающее сообщение или изменение цвета кнопки)
-    console.log('Кадр скопирован');
+    project.copy();
 }
 
 function pasteFrame() {
-    if (copiedFrame === null) {
-        alert('Сначала скопируйте кадр (клавиша C)');
+    if (!project.paste()) {
+        alert("Сначала скопируйте кадр (клавиша C)");
         return;
     }
-    if (currentFrameIndex < 0 || currentFrameIndex >= frames.length) return;
-    // Сохраняем состояние для отмены
-    pushState();
-
-    // Заменяем текущий кадр скопированным (вместе с его фоном)
     markChanged();
-    frames[currentFrameIndex] = copiedFrame.image;
-    frameBgs[currentFrameIndex] = copiedFrame.bg;
-
-    // Перезагружаем интерфейс
-    loadCurrentFrame().then(() => {
-        drawOnionSkin();
-        updateCurrentThumbnail();
-    });
+    showCurrent();
 }
 
 // ========== Добавление горячих клавиш + и - для изменения размера кисти ==========
@@ -857,11 +741,12 @@ let formChanged = false;
 
 let revision = 0;
 function markChanged() {
+    pristine = false;
     formChanged = true;
     revision++;
     drafts?.resume();
     queueMicrotask(() => emit("change", {
-        dirty:formChanged, frameCount:frames.length, currentFrame:currentFrameIndex
+        dirty:formChanged, frameCount:project.length, currentFrame:project.index
     }));
 }
 
@@ -914,7 +799,7 @@ function metadata() {
     return {title:field('modal-title').value.trim(), description:field('modal-description').value.trim(),
         tags:readTags(),
         fps:Number(field('modal-fps').value), width:drawCanvas.width,height:drawCanvas.height,
-        frame_backgrounds:frameBgs.slice()};
+        frame_backgrounds:project.ordered().map(frame => frame.background)};
 }
 function busy(value, message='') {
     fileBusy = value;
@@ -929,7 +814,7 @@ function resizeCanvases(width,height) {
     }
     onionCanvas=null;
 }
-async function normalizedFrames(width,height, images = frames) {
+async function normalizedFrames(width,height, images) {
     const canvas = document.createElement('canvas');
     canvas.width=width; canvas.height=height;
     const ctx=canvas.getContext('2d');
@@ -968,8 +853,8 @@ exportBtn.addEventListener("click", async () => {
 });
 
 // Editable state stays private to this instance. Snapshots contain immutable PNG strings.
-let loadController, publication, connected = false, originals = [];
-const snapshot = () => ({images:frames.slice(), meta:metadata(), index:currentFrameIndex});
+let loadController, publication, connected = false;
+const snapshot = () => ({images:project.ordered().map(frame => frame.image.src), meta:metadata(), index:project.index});
 const fault = code => Object.assign(new Error(code), {code});
 function report(operation, error, fallback) {
     if (error?.name === "AbortError") return error;
@@ -990,8 +875,8 @@ function report(operation, error, fallback) {
 
 function configure() {
     if (initialized && pristine && !drawing && !fileBusy && !publication &&
-        frames.length === 1 && currentBg() !== config.defaultBackground) {
-        frameBgs[0] = config.defaultBackground;
+        project.length === 1 && currentBg() !== config.defaultBackground) {
+        project.setBlankBackground(config.defaultBackground);
         updateFramesUI();
     }
     const theme = config.appearance.theme;
@@ -1024,21 +909,18 @@ async function restoreState(images, meta, index, signal) {
     const first = await loadImage(images[index]);
     signal.throwIfAborted();
     if (first.naturalWidth !== meta.width || first.naturalHeight !== meta.height) throw fault("INVALID_SOURCE");
-    replaceState(images, meta, index, first);
+    replaceState(images, meta, index, first, {draft:true});
     markChanged();
 }
 
-function replaceState(images, meta, index, image) {
+function replaceState(images, meta, index, image, options) {
     pristine = false;
     ++frameLoadGeneration;
     ++thumbGeneration;
     resizeCanvases(meta.width, meta.height);
-    frames = images;
-    frameBgs = meta.frame_backgrounds.slice();
-    currentFrameIndex = index;
-    history = [];
-    undoStack = [];
-    copiedFrame = lastMouseCoords = null;
+    project.reset(images, meta.frame_backgrounds, index, options);
+    displayedImage = project.current.image;
+    lastMouseCoords = null;
     thumbCache.clear();
     setMetadata(meta);
     drawCtx.drawImage(image, 0, 0, meta.width, meta.height);
@@ -1067,8 +949,7 @@ async function openProject(input, options, local) {
             await drafts.beforeImport(signal);
             signal.throwIfAborted();
         }
-        replaceState(images, meta, 0, first);
-        originals = !local && input.editableOriginal === true ? images.slice() : [];
+        replaceState(images, meta, 0, first, {editableOriginal:!local && input.editableOriginal === true});
         initialized = true;
         formChanged = false;
         revision++;
@@ -1124,13 +1005,13 @@ async function publish() {
         if (!config.features.publish || !config.transport) throw fault("FEATURE_DISABLED");
         const sent = checkedSnapshot();
         const state = revision;
+        const plan = project.publicationPlan();
         controller = publication = new AbortController();
         const {signal} = controller;
         confirmSave.disabled = true;
         drafts.checkpoint(true);
         const frameCount = sent.images.length;
         emit("publish-start", {frameCount});
-        const plan = publicationPlan(sent.images, originals);
         const result = await AnimateFXData.send(config.transport, sent.meta, plan, signal, detail => {
             if (publication !== controller || signal.aborted) return;
             setSaveProgress("PNG " + (detail.index + 1) + " / " + detail.total + " · " + detail.percent + "%");
@@ -1203,12 +1084,12 @@ const api = {
     get dirty() { return formChanged || drawing; },
     get loading() { return fileBusy; },
     get publishing() { return !!publication; },
-    get currentFrame() { return currentFrameIndex; },
-    get frameCount() { return frames.length; },
+    get currentFrame() { return project.index; },
+    get frameCount() { return project.length; },
     get fps() { return initialized ? Number(field("modal-fps").value) : 0; },
     addFrame() {
         requireProject("addFrame");
-        if (frames.length >= config.limits.maxFrames) throw report("addFrame", fault("LIMIT_EXCEEDED"));
+        if (project.length >= config.limits.maxFrames) throw report("addFrame", fault("LIMIT_EXCEEDED"));
         if (playing) throw report("addFrame", fault("BUSY"));
         stopDrawing();
         addFrameBtn.click();

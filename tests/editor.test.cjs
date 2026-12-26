@@ -4,7 +4,7 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 const path = require("node:path");
 const codec = require("../web/ppaaaaa.js");
-const scripts = ["editor.js","animate-fx.js"].map(file =>
+const scripts = ["project.js","editor.js","animate-fx.js"].map(file =>
     fs.readFileSync(path.join(__dirname, "../web", file), "utf8")).join("\n");
 const api = vm.runInNewContext(scripts + "\nAnimateFXData", {
     HTMLElement:class {}, customElements:{define(){}}, PpaaaaaFormat:codec,
