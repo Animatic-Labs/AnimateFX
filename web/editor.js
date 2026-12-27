@@ -462,7 +462,7 @@ track.addEventListener("click", event => {
     framesStrip.focus({preventScroll:true});
     chooseFrame(Number(slot.firstElementChild.dataset.index));
 });
-framesStrip.addEventListener("keydown", event => {
+function navigateFrames(event) {
     if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || drawing) return;
     const index = wanted === null ? project.index : project.indexOf(wanted);
     const targets = {Home:0, End:project.length-1, ArrowLeft:index-1, ArrowRight:index+1};
@@ -470,7 +470,7 @@ framesStrip.addEventListener("keydown", event => {
     if (!Number.isInteger(target)) return;
     event.preventDefault();
     chooseFrame(Math.max(0, Math.min(project.length-1, target)));
-});
+}
 
 // ========== Работа с фоновыми слоями (луковая шелуха) ==========
 
@@ -866,18 +866,12 @@ function updateFullscreen() {
     fullscreenButton.setAttribute("aria-pressed", String(active));
 }
 
-function fullscreenShortcut(e) {
-    return e.code === "KeyF" && !e.defaultPrevented && !e.repeat &&
-        !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
-}
-
 function pageShortcut(e) {
-    if (!fullscreenShortcut(e) || e.target !== document.body || !editable() || drawing ||
-        host.inert || !host.getClientRects().length || document.querySelectorAll("animate-fx").length !== 1 ||
-        document.body.isContentEditable || document.querySelector("dialog[open]") ||
-        root.querySelector("dialog[open]") || (document.fullscreenElement && document.fullscreenElement !== host)) return;
-    e.preventDefault();
-    toggleFullscreen();
+    // Events from this shadow tree have already reached the local handler.
+    if (e.composedPath().includes(root) || document.querySelectorAll("animate-fx").length !== 1 ||
+        document.querySelector("dialog[open], [role=dialog][aria-modal=true]") ||
+        (document.fullscreenElement && document.fullscreenElement !== host)) return;
+    handleShortcut(e);
 }
 
 async function toggleFullscreen() {
@@ -891,12 +885,17 @@ async function toggleFullscreen() {
     }
 }
 
-root.addEventListener("keydown", (e) => {
-    if (!editable() || drawing) return;
+root.addEventListener("keydown", handleShortcut);
+function handleShortcut(e) {
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey ||
+        drawing || host.inert || !host.getClientRects().length ||
+        root.querySelector("dialog[open]")) return;
     if (e.composedPath().some(node => node.isContentEditable ||
-        ["INPUT","TEXTAREA","SELECT","DIALOG"].includes(node.tagName))) return;
+        node.matches?.("input,textarea,select,dialog,[role=textbox],[role=combobox]"))) return;
 
-    if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
+    if (!e.shiftKey) navigateFrames(e);
+    if (e.defaultPrevented || !editable()) return;
+    if (e.shiftKey &&
         (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
         e.preventDefault();
         const to = project.index + (e.code === "ArrowLeft" ? -1 : 1);
@@ -908,31 +907,31 @@ root.addEventListener("keydown", (e) => {
     }
 
     // Клавиша F (полноэкранный режим)
-    if (fullscreenShortcut(e)) {
+    if (e.code === "KeyF" && !e.shiftKey && !e.repeat) {
         e.preventDefault();
         toggleFullscreen();
     }
 
     // Клавиша Z (отмена)
-    if (e.code === 'KeyZ' && !e.ctrlKey && !e.metaKey) {
+    if (e.code === 'KeyZ') {
         e.preventDefault();
         undo();
     }
 
     // Клавиша C (копировать)
-    if (e.code === 'KeyC' && !e.ctrlKey && !e.metaKey) {
+    if (e.code === 'KeyC') {
         e.preventDefault();
         copyFrame();
     }
 
     // Клавиша V (вставить)
-    if (e.code === 'KeyV' && !e.ctrlKey && !e.metaKey) {
+    if (e.code === 'KeyV') {
         e.preventDefault();
         pasteFrame();
     }
 
     // Клавиша B (карандаш)
-    if (e.code === 'KeyB' && !e.ctrlKey && !e.metaKey) {
+    if (e.code === 'KeyB') {
         e.preventDefault();
         if (currentTool !== 'pencil') {
             currentTool = 'pencil';
@@ -941,7 +940,7 @@ root.addEventListener("keydown", (e) => {
     }
 
     // Клавиша E (ластик)
-    if (e.code === 'KeyE' && !e.ctrlKey && !e.metaKey) {
+    if (e.code === 'KeyE') {
         e.preventDefault();
         if (currentTool !== 'eraser') {
             currentTool = 'eraser';
@@ -950,17 +949,17 @@ root.addEventListener("keydown", (e) => {
     }
 
     // Клавиша = (увеличить размер)
-    if (e.code === 'Equal' && !e.ctrlKey && !e.metaKey) {
+    if (e.code === 'Equal') {
         e.preventDefault();
         changeBrushSize(1);
     }
 
     // Клавиша - (уменьшить размер)
-    if (e.code === 'Minus' && !e.ctrlKey && !e.metaKey) {
+    if (e.code === 'Minus') {
         e.preventDefault();
         changeBrushSize(-1);
     }
-});
+}
 
 function undo() {
     stopDrawing();
@@ -1078,15 +1077,18 @@ const fileStatus = field('file-status');
 const workspace = root.querySelector('.editor-left');
 
 if (fileInput) {
-    fileInput.accept = PpaaaaaFormat.EXTENSIONS.join(",");
+    fileInput.accept = PpaaaaaFormat.FILE_TYPES.join(",");
     const picker = field("file-extension");
     if (picker) {
         picker.textContent = "";
-        for (const extension of PpaaaaaFormat.EXTENSIONS) {
+        for (const extension of PpaaaaaFormat.FILE_TYPES) {
             const option = document.createElement("option");
             option.value = option.textContent = extension;
             picker.appendChild(option);
         }
+        picker.addEventListener("change", () => {
+            field("gif-hint").hidden = picker.value !== ".gif";
+        });
     }
 }
 let originalTags = [];
@@ -1150,14 +1152,22 @@ fileInput?.addEventListener('change',async()=>{
     return api.importFile(file, {discardChanges:true}).catch(() => {});
 });
 exportBtn.addEventListener("click", async () => {
-    if (fileBusy || publication || !initialized) return;
+    if (fileBusy || publication || !initialized || exportBtn.disabled) return;
+    exportBtn.disabled = true;
+    saveError.classList.add("d-none");
     try {
         const extension = field("file-extension").value;
         const title = metadata().title;
-        const archive = await api.exportFile();
+        const archive = await api.exportFile({format:extension.slice(1)});
         PpaaaaaFormat.download(archive, title, extension);
         dialog.close();
-    } catch { failSave("Проверьте название, FPS и размер мульта."); }
+    } catch (error) {
+        failSave(error.code === "LIMIT_EXCEEDED"
+            ? "Мульт слишком большой для GIF. Скачайте проект .ppaaaaa."
+            : "Проверьте название, FPS и размер мульта.");
+    } finally {
+        exportBtn.disabled = fileBusy || !project.complete;
+    }
 });
 
 // Editable state stays private to this instance. Snapshots contain immutable PNG strings.
@@ -1354,12 +1364,17 @@ function checkedSnapshot(overrides = {}) {
 async function exportFile(options) {
     try {
         if (!config.features.exportFile) throw fault("FEATURE_DISABLED");
+        if (!["ppaaaaa","gif"].includes(options?.format ?? "ppaaaaa")) throw fault("UNSUPPORTED_FORMAT");
         const {meta,images} = checkedSnapshot(options?.metadata);
         const blobs = await normalizedFrames(meta.width, meta.height, images);
-        const archive = await PpaaaaaFormat.exportFile(meta, blobs, AFX_EDITOR);
+        const archive = options?.format === "gif"
+            ? await PpaaaaaFormat.exportGif(meta, blobs)
+            : await PpaaaaaFormat.exportFile(meta, blobs, AFX_EDITOR);
         emit("export", {frameCount:images.length});
         return archive;
-    } catch (error) { throw report("exportFile", error, "INVALID_FILE"); }
+    } catch (error) {
+        throw report("exportFile", error, error.message?.includes("лимит") ? "LIMIT_EXCEEDED" : "INVALID_FILE");
+    }
 }
 
 async function publish() {

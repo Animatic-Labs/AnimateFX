@@ -1,4 +1,4 @@
-"""Run with Python, Playwright and TEST_BROWSER. No Django or external requests."""
+"""Run with Python, Playwright and TEST_BROWSER, without Django."""
 import os
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -12,7 +12,9 @@ WEB = ROOT / "web"
 
 
 def check(browser, url):
-    page = browser.new_page(reduced_motion="reduce", viewport={"width": 1280, "height": 720})
+    page = browser.new_page(
+        reduced_motion="reduce", viewport={"width": 1280, "height": 720},
+    )
     errors, requests = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.add_init_script("""{
@@ -36,13 +38,15 @@ def check(browser, url):
     page.locator("#modal-title").press("KeyF")
     assert not page.evaluate("!!document.fullscreenElement")
     page.keyboard.press("Escape")
-    page.wait_for_function("editor.shadowRoot.activeElement?.id === 'save-btn'")
+    page.wait_for_function(
+        "editor.shadowRoot.activeElement?.id === 'save-btn'"
+    )
     page.locator("#save-btn").click()
     page.locator("#modal-title").fill("Test")
-    page.locator("#file-extension").select_option(".ppfa")
+    page.locator("#file-extension").select_option(".gif")
     with page.expect_download() as download:
         page.locator("#export-file").click()
-    assert download.value.suggested_filename == "Test.ppfa"
+    assert download.value.suggested_filename == "Test.gif"
     assert page.evaluate("editor.dirty")
     canvas = page.locator("#draw-canvas")
     canvas.click()
@@ -58,7 +62,8 @@ def check(browser, url):
     page.evaluate("document.exitFullscreen()")
     page.wait_for_function("!document.fullscreenElement")
     requests.clear()
-    page.evaluate((ROOT / "tests" / "browser_editor.js").read_text(encoding="utf-8"))
+    script = ROOT / "tests" / "browser_editor.js"
+    page.evaluate(script.read_text(encoding="utf-8"))
     # Reload in the middle of a stroke. The new page must offer the old scope.
     page.evaluate("document.body.append(editor)")
     page.wait_for_function("editor.ready")
@@ -72,20 +77,29 @@ def check(browser, url):
     page.mouse.up()
     page.locator("#draft-list .btn-primary").first.click()
     page.wait_for_function("editor.dirty")
-    assert page.evaluate("""() => editor.shadowRoot.getElementById("draw-canvas").getContext("2d")
+    assert page.evaluate("""() => editor.shadowRoot
+        .getElementById("draw-canvas").getContext("2d")
         .getImageData(0,0,3000,2000).data.some((v,i)=>i%4===3 && v)""")
     assert not errors, errors
-    assert not [r for r in local_requests if r.startswith(("http:", "https:")) and not r.endswith("favicon.png")], requests
+    assert not [
+        r for r in local_requests
+        if r.startswith(("http:", "https:")) and not r.endswith("favicon.png")
+    ], local_requests
     page.close()
     print("OK", url)
 
 
 if __name__ == "__main__":
     handler = partial(SimpleHTTPRequestHandler, directory=str(WEB))
-    with sync_playwright() as pw, ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+    with sync_playwright() as pw, ThreadingHTTPServer(
+        ("127.0.0.1", 0), handler
+    ) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         channel = os.environ.get("TEST_BROWSER", "chrome")
-        browser = pw.firefox.launch() if channel == "firefox" else pw.chromium.launch(channel=channel)
+        browser = (
+            pw.firefox.launch() if channel == "firefox"
+            else pw.chromium.launch(channel=channel)
+        )
         print(channel, browser.version, flush=True)
         try:
             check(browser, (WEB / "index.html").as_uri())

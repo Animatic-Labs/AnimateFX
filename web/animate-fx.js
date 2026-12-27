@@ -40,11 +40,13 @@ const AnimateFXData = (() => {
             if (!(input instanceof File)) throw fault("INVALID_FILE");
             if (input.size > codec.LIMITS.archive) throw fault("LIMIT_EXCEEDED");
             try {
-                const archive = await waitFor(codec.importFile(input, AFX_EDITOR.version, accept), signal);
+                const archive = await waitFor(
+                    codec.importFile(input, AFX_EDITOR.version, accept, {...limits,signal}), signal);
                 meta = archive.metadata;
                 blobs = archive.frames;
             } catch (error) {
                 if (error.message.startsWith("Несовместимый формат")) throw fault("UNSUPPORTED_FORMAT");
+                if (error.message.includes("лимит")) throw fault("LIMIT_EXCEEDED");
                 throw error;
             }
         } else {
@@ -193,7 +195,7 @@ class AnimateFX extends HTMLElement {
     get ready() { return this.#ready; }
     get version() { return AFX_EDITOR.version; }
     get formatVersion() { return PpaaaaaFormat.FORMAT_VERSION; }
-    get apiVersion() { return "1.4"; }
+    get apiVersion() { return "1.5"; }
     get loadingMode() { return this.#config.loadingMode; }
     set loadingMode(v) { this.#set("loadingMode", v, ["complete","progressive"].includes(v), true); }
     get editable() { return this.ready && this.#engine.editable; }
