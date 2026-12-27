@@ -131,6 +131,7 @@ const AnimateFXTemplate = (() => {
                     F - переключение в полноэкранный режим
                 </p>
             </div>
+            <small class="afx-credit" id="afx-credit"></small>
         </div>
     </div>
 </div>

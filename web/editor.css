@@ -63,7 +63,7 @@ canvas {
     color: var(--bs-body-color);
 }
 .tool-btn.active {
-    background: var(--hw-poison) !important;
+    background: var(--afx-accent-color, #0d6efd) !important;
     color: #fff !important;
 }
 .tool-btn.size-btn {
@@ -72,7 +72,7 @@ canvas {
     line-height: 1;
 }
 .tool-btn.size-btn.active {
-    background: var(--hw-poison);
+    background: var(--afx-accent-color, #0d6efd);
     color: #fff;
 }
 .color-btn {
@@ -84,30 +84,14 @@ canvas {
     border: 2px solid #6c5a80;
     padding: 0;
 }
-[data-site-theme=default] .color-btn:not(.active) {
-    border-color: #53738b;
-}
 /* "Чернила" (белый на чёрном фоне, чёрный на белом): цвет образца
    ставят шаблон и editor.js inline-стилем */
 .color-btn.red {
     background: #ff0000;
 }
-/* Хэллоуинская палитра */
-.color-btn.hw-pumpkin-color {
-    background: #ff7518;
-}
-.color-btn.hw-poison-color {
-    background: #6b2d8c;
-}
-.color-btn.hw-acid-color {
-    background: #7fff00;
-}
-.color-btn.hw-blood-color {
-    background: #8a0303;
-}
 .color-btn.active {
-    border-color: var(--hw-pumpkin);
-    box-shadow: 0 0 0 2px rgba(var(--accent-rgb),0.5);
+    border-color: var(--afx-accent-color, #0d6efd);
+    box-shadow: 0 0 0 2px var(--afx-selection-ring, rgba(13,110,253,.5));
 }
 .frames-strip {
     display: flex;
@@ -122,7 +106,7 @@ canvas {
     margin-right: 0;
 }
 .frames-strip:focus-visible {
-    outline: 2px solid var(--hw-pumpkin);
+    outline: 2px solid var(--afx-accent-color, #0d6efd);
     outline-offset: 2px;
 }
 .frame-track {
@@ -170,8 +154,8 @@ canvas {
     border-color: #ff0000;
 }
 .frame-thumb.current {
-    border-color: var(--hw-pumpkin);
-    box-shadow: 0 0 0 2px rgba(var(--accent-rgb),0.5);
+    border-color: var(--afx-accent-color, #0d6efd);
+    box-shadow: 0 0 0 2px var(--afx-selection-ring, rgba(13,110,253,.5));
 }
 .frame-slider-container {
     flex: 1;
@@ -210,7 +194,7 @@ canvas {
 .tool-btn.pencil-black.active,
 .tool-btn.eraser-black.active,
 .tool-btn.eraser-blue.active {
-    background: var(--hw-poison) !important;
+    background: var(--afx-accent-color, #0d6efd) !important;
     color: #fff !important;
 }
 .editor-left {
@@ -314,13 +298,25 @@ canvas {
 :host {display:block; min-width:0;}
 :host([hidden]) {display:none;}
 .afx {
-    --hw-poison:var(--afx-accent-color, #0d6efd);
-    --hw-pumpkin:var(--afx-accent-color, #0d6efd);
-    --accent-rgb:13,110,253;
+    --_afx-background: var(--afx-background, var(--bs-body-bg));
+    --_afx-text-color: var(--afx-text-color, var(--bs-body-color));
+    --_afx-panel-background: var(--afx-panel-background, var(--bs-tertiary-bg));
+    --_afx-border-color: var(--afx-border-color, var(--bs-border-color));
+    --_afx-muted-color: var(--afx-muted-color, var(--bs-secondary-color));
+    --_afx-hover-background: var(--afx-hover-background, var(--bs-secondary-bg));
     font:normal 1rem/1.5 system-ui,sans-serif;
-    background:var(--bs-body-bg);
-    color:var(--bs-body-color);
+    background:var(--_afx-background);
+    color:var(--_afx-text-color);
     text-align:start;
+}
+/* Resolve defaults on the themed root before styling controls and slots. */
+.afx > * {
+    --bs-body-bg: var(--_afx-background);
+    --bs-body-color: var(--_afx-text-color);
+    --bs-tertiary-bg: var(--_afx-panel-background);
+    --bs-border-color: var(--_afx-border-color);
+    --bs-secondary-color: var(--_afx-muted-color);
+    --bs-secondary-bg: var(--_afx-hover-background);
 }
 .afx .toolbar {background:var(--afx-toolbar-background, var(--bs-body-bg, #fff));}
 .afx .editor-left, .afx .canvas-container, .afx .canvas-wrapper {max-width:100%;}
@@ -339,15 +335,16 @@ canvas {
 :host(:fullscreen) .afx {height:100%;}
 :host(:fullscreen) header {display:none;}
 .afx.embedded {
-    --bs-body-bg:inherit;
-    --bs-body-color:inherit;
-    --bs-secondary-bg:inherit;
-    --bs-tertiary-bg:inherit;
-    --bs-border-color:inherit;
-    --accent-rgb:inherit;
     background:transparent;
 }
-.afx.embedded header {display:none;}
+.afx.embedded header, .afx:not(.embedded) .afx-credit {display:none;}
+.afx-credit {
+    display:block;
+    margin:.5rem .25rem 0;
+    text-align:right;
+    font-size:.75rem;
+    color:var(--bs-secondary-color);
+}
 .afx .toolbar, .afx .tool-group {gap:3px;}
 .afx .tool-group {padding-inline:3px;}
 .afx.embedded .info-panel {margin-top:0;}

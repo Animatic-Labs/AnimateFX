@@ -18,7 +18,24 @@ async () => {
     const root = first.shadowRoot;
     const btn = id => root.getElementById(id);
     assert(!document.getElementById("draw-canvas") && root.mode === "open", "shadow");
-    assert(first.apiVersion === "1.3" && first.formatVersion === "1.0", "version");
+    assert(first.apiVersion === "1.4" && first.formatVersion === "1.0", "version");
+    const info = document.createElement("div");
+    info.slot = "information";
+    first.append(info);
+    await Promise.resolve();
+    const panel = root.querySelector(".info-panel");
+    const original = getComputedStyle(panel).backgroundColor;
+    first.style.setProperty("--bs-tertiary-bg", "magenta");
+    assert(getComputedStyle(panel).backgroundColor === original, "isolated panel");
+    first.style.setProperty("--afx-panel-background", "#123456");
+    assert(getComputedStyle(panel).backgroundColor === "rgb(18, 52, 86)", "panel theme");
+    assert(btn("afx-credit").textContent === "Animate FX " + first.version &&
+        btn("afx-credit").offsetHeight > 0, "embedded version");
+    first.style.removeProperty("--afx-panel-background");
+    first.style.removeProperty("--bs-tertiary-bg");
+    info.remove();
+    await Promise.resolve();
+    assert(!btn("afx-credit").offsetHeight, "no duplicate standalone credit");
     assert(first.defaultBackground === "#ffffff", "white by default");
     second.defaultBackground = "#000000";
     assert(second.shadowRoot.querySelector(".ink-color").dataset.color === "#ffffff", "adaptive ink");

@@ -7,6 +7,7 @@ const field = id => root.getElementById(id);
 const afxVersion = field("afx-version");
 if (afxVersion) {
     afxVersion.textContent = AFX_EDITOR.version;
+    field("afx-credit").textContent = AFX_EDITOR.name + " " + AFX_EDITOR.version;
 }
 
 let drawCanvas = field('draw-canvas');
