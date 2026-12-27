@@ -850,6 +850,35 @@ function failSave(text) {
 
 // ========== Полноэкранный режим ==========
 
+const information = root.querySelector('slot[name="information"]');
+const updateLayout = () => root.querySelector(".afx")
+    .classList.toggle("embedded", information.assignedElements().length > 0);
+information.addEventListener("slotchange", updateLayout);
+updateLayout();
+const fullscreenButton = field("afx-fullscreen");
+fullscreenButton.addEventListener("click", toggleFullscreen);
+function updateFullscreen() {
+    const active = document.fullscreenElement === host;
+    fullscreenButton.hidden = !document.fullscreenEnabled;
+    fullscreenButton.title = active ? "Выйти из полноэкранного режима (F)" : "На весь экран (F)";
+    fullscreenButton.setAttribute("aria-label", fullscreenButton.title);
+    fullscreenButton.setAttribute("aria-pressed", String(active));
+}
+
+function fullscreenShortcut(e) {
+    return e.code === "KeyF" && !e.defaultPrevented && !e.repeat &&
+        !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+}
+
+function pageShortcut(e) {
+    if (!fullscreenShortcut(e) || e.target !== document.body || !editable() || drawing ||
+        host.inert || !host.getClientRects().length || document.querySelectorAll("animate-fx").length !== 1 ||
+        document.body.isContentEditable || document.querySelector("dialog[open]") ||
+        root.querySelector("dialog[open]") || (document.fullscreenElement && document.fullscreenElement !== host)) return;
+    e.preventDefault();
+    toggleFullscreen();
+}
+
 async function toggleFullscreen() {
     try {
         if (document.fullscreenElement === host)
@@ -878,7 +907,7 @@ root.addEventListener("keydown", (e) => {
     }
 
     // Клавиша F (полноэкранный режим)
-    if (e.code === 'KeyF' && !e.ctrlKey && !e.metaKey) {
+    if (fullscreenShortcut(e)) {
         e.preventDefault();
         toggleFullscreen();
     }
@@ -1410,6 +1439,9 @@ let refreshOnConnect = false;
 function connect() {
     if (connected || !initialized) return;
     connected = true;
+    updateFullscreen();
+    document.addEventListener("fullscreenchange", updateFullscreen);
+    document.addEventListener("keydown", pageShortcut);
     resizeTimeline.observe(framesStrip);
     loader?.resume();
     if (refreshOnConnect) {
@@ -1425,6 +1457,8 @@ function connect() {
 function disconnect() {
     refreshOnConnect = initialized;
     connected = false;
+    document.removeEventListener("fullscreenchange", updateFullscreen);
+    document.removeEventListener("keydown", pageShortcut);
     resizeTimeline.disconnect();
     loader?.pause();
     window.removeEventListener("beforeunload", warn);

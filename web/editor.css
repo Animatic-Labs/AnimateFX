@@ -181,7 +181,7 @@ canvas {
     height: 1.2rem;
     padding: 0;
 }
-.tool-btn::after {
+.tool-btn[data-hotkey]::after {
     content: attr(data-hotkey);
     position: absolute;
     bottom: -20px;
@@ -338,3 +338,18 @@ canvas {
 .afx dialog {max-height:90vh;overflow:auto;}
 :host(:fullscreen) .afx {height:100%;}
 :host(:fullscreen) header {display:none;}
+.afx.embedded {
+    --bs-body-bg:inherit;
+    --bs-body-color:inherit;
+    --bs-secondary-bg:inherit;
+    --bs-tertiary-bg:inherit;
+    --bs-border-color:inherit;
+    --accent-rgb:inherit;
+    background:transparent;
+}
+.afx.embedded header {display:none;}
+.afx .toolbar, .afx .tool-group {gap:3px;}
+.afx .tool-group {padding-inline:3px;}
+.afx.embedded .info-panel {margin-top:0;}
+.afx.embedded .frames-strip {background:var(--bs-tertiary-bg);}
+#afx-fullscreen[aria-pressed=true] svg {transform:scale(.8);}
