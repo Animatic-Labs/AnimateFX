@@ -63,6 +63,7 @@ const AnimateFXData = (() => {
                 format_version:codec.FORMAT_VERSION, editor:AFX_EDITOR}, AFX_EDITOR.version);
         }
         if (meta.frame_count > limits.maxFrames || meta.fps > limits.maxFps) throw fault("LIMIT_EXCEEDED");
+        if (!local && input.getSound) meta.sound = await input.getSound(signal);
         if (loader) {
             const first = await loader.read(0, signal);
             const images = Array(meta.frame_count).fill(null);
@@ -195,7 +196,7 @@ class AnimateFX extends HTMLElement {
     get ready() { return this.#ready; }
     get version() { return AFX_EDITOR.version; }
     get formatVersion() { return PpaaaaaFormat.FORMAT_VERSION; }
-    get apiVersion() { return "1.5"; }
+    get apiVersion() { return "1.6"; }
     get loadingMode() { return this.#config.loadingMode; }
     set loadingMode(v) { this.#set("loadingMode", v, ["complete","progressive"].includes(v), true); }
     get editable() { return this.ready && this.#engine.editable; }

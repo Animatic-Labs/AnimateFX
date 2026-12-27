@@ -18,7 +18,7 @@ async () => {
     const root = first.shadowRoot;
     const btn = id => root.getElementById(id);
     assert(!document.getElementById("draw-canvas") && root.mode === "open", "shadow");
-    assert(first.apiVersion === "1.5" && first.formatVersion === "1.0", "version");
+    assert(first.apiVersion === "1.6" && first.formatVersion === "1.1", "version");
     const info = document.createElement("div");
     info.slot = "information";
     first.append(info);

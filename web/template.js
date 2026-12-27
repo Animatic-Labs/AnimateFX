@@ -93,11 +93,30 @@ const AnimateFXTemplate = (() => {
                     </button>
                 </div>
 
-                <!-- Полоса кадров (миниатюры) -->
+                <button type="button" id="timeline-toggle" aria-expanded="false" aria-controls="timeline">Кадры и звук</button>
+                <section id="timeline">
+                <div class="sound-tools">
+                    <label>FPS <input type="number" id="modal-fps" value="10" min="1" max="30"></label>
+                    <output id="timecode"></output>
+                    <button id="add-sound" type="button">+ Звук</button>
+                    <input type="file" id="sound-file" hidden accept=".mp3,.wav,.ogg,.m4a,.webm">
+                    <button id="record" type="button">Микрофон</button>
+                    <select id="sound-mode" aria-label="Повтор звука">
+                        <option value="loop">Вместе с мультом</option>
+                        <option value="music">Независимо</option>
+                        <option value="once">Один раз</option>
+                    </select>
+                    <button type="button" id="sound-undo" title="Отменить монтаж звука">↶</button>
+                    <button type="button" id="sound-redo" title="Повторить монтаж звука">↷</button>
+                    <button type="button" id="video-export">WebM</button>
+                </div>
                 <div class="frames-strip" id="frames-strip" tabindex="0" role="listbox"
                      aria-label="Кадры" aria-orientation="horizontal">
                     <div class="frame-track" role="presentation"></div>
                 </div>
+                <div id="audio-scroll"><div id="lanes"></div></div>
+                <div id="clip-tools" class="sound-tools"></div>
+                </section>
                 <p id="file-status" role="status" class="small"></p>
             </div>
         </div>
@@ -150,8 +169,7 @@ const AnimateFXTemplate = (() => {
                 <label for="modal-title" class="form-label text-white-50">Название</label>
                 <input type="text" class="form-control bg-dark text-white border-secondary" id="modal-title" placeholder="Введите название" maxlength="100" autofocus>
 
-                <label for="modal-fps" class="form-label text-white-50 mt-2">FPS (кадров в секунду)</label>
-                <input type="number" class="form-control bg-dark text-white border-secondary" id="modal-fps" value="10" min="1" max="30">
+                
 
                 <label for="modal-tags" class="form-label text-white-50 mt-2">Теги (ключевые слова, через запятую)</label>
                 <input type="text" class="form-control bg-dark text-white border-secondary" id="modal-tags" placeholder="например: смешной, котики">

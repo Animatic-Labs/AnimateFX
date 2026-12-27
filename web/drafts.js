@@ -270,6 +270,7 @@ function createDrafts({newCache, automatic, restored, recoverMissing, field, con
     function same(a, b) {
         return a && a.records.length === b.records.length &&
             a.records.every((f, i) => f.frameId === b.records[i].frameId && f.src === b.records[i].src) &&
+            (a.meta.sound?.files ?? []).every((file,i)=>file===b.meta.sound?.files[i]) &&
             JSON.stringify(a.meta) === JSON.stringify(b.meta);
     }
 

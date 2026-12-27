@@ -350,3 +350,23 @@ canvas {
 .afx.embedded .info-panel {margin-top:0;}
 .afx.embedded .frames-strip {background:var(--bs-tertiary-bg);}
 #afx-fullscreen[aria-pressed=true] svg {transform:scale(.8);}
+
+#timeline {width:100%; max-width:min(700px, 100%); min-width:0;}
+#timeline-toggle {display:none;}
+:host(:fullscreen) #timeline-toggle {display:block; margin:auto;}
+:host(:fullscreen) #timeline-toggle[aria-expanded=false] + #timeline {display:none;}
+:host(:fullscreen) #timeline {max-width:100%; max-height:45dvh; overflow:auto;}
+.sound-tools {display:flex; align-items:center; gap:5px; flex-wrap:wrap; font-size:12px;}
+.sound-tools input {width:5.5em;}
+.sound-tools button,.sound-tools select,#timeline-toggle,.sound-tools input {
+    border:1px solid var(--bs-border-color); border-radius:5px; padding:4px;
+    background:var(--bs-tertiary-bg); color:inherit; font:inherit;
+}
+.sound-tools button:not(:disabled),#timeline-toggle {cursor:pointer;}
+.sound-tools button:hover,#timeline-toggle:hover {border-color:#468adc;}
+#audio-scroll {overflow:auto; max-height:145px; margin-bottom:4px;}
+#lanes {position:relative; font:11px monospace; min-width:100%;}
+#lanes canvas {position:absolute; background:#246455; border-radius:4px; cursor:grab; touch-action:none;}
+#lanes canvas.active {outline:2px solid #ffc857; outline-offset:-2px;}
+#lanes span {position:absolute; white-space:nowrap;}
+#lanes i {position:absolute; width:2px; height:100%; background:#ef5858; pointer-events:none;}

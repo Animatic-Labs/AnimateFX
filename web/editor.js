@@ -1,5 +1,5 @@
 "use strict";
-const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.0.4"});
+const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.1.0"});
 
 // One closure per component.
 function createAnimateEditor(root, host, config, emit = () => {}) {
@@ -436,11 +436,17 @@ function syncTimelineFocus() {
 
 function updateFramesUI() {
     renderWindow(project.index);
+    if (lanes.dataset.count!==String(project.length)) drawSound();
+    else updateTime();
 }
 
 function chooseFrame(index) {
     if (playing || fileBusy || !initialized) return;
     stopDrawing();
+    if (sound.clips.length && sound.mode !== "music" && project.at(index)) {
+        if (!speaker.buffer) speaker.prepare(sound,buffers,project.length/rate());
+        speaker.play(index/rate(),undefined,true).catch(()=>{});
+    }
     const target = project.at(index);
     if (!target) return;
     if (!target.image.src) {
@@ -568,6 +574,7 @@ async function initBlankProject() {
     displayedImage = project.current.image;
     cache.remember(displayedImage.src, drawCanvas);
     await drawOnionSkin();
+    renderSound();
     updateFramesUI();
     initialized = true;
     workspace.inert = false;
@@ -707,6 +714,11 @@ function startPreview() {
     if (wanted !== null) selectPending(null);
     stopDrawing();
     fps = Math.min(config.limits.maxFps, Math.max(1, Number(field('modal-fps').value) || 10));
+    speaker.pause();
+    const offset=speaker.offset;
+    speaker.prepare(sound,buffers,project.length/fps);
+    if (sound.mode==="music") speaker.offset=offset;
+    speaker.play(position()).catch(error=>alert(error.message));
     playing = true;
     prioritize();
     previewBtn.querySelector("path").setAttribute("d","M8 4V20M16 4V20");
@@ -728,6 +740,7 @@ function startPreview() {
         pending=true;
         try {
             const next=(project.index+1)%project.length;
+            if (!next && sound.mode==="once") return stopPreview();
             if (!project.at(next).image.src) {
                 if (loader?.stopped || loader?.errors.some(job => job.index === project.at(next).image.missing)) {
                     stopPreview();
@@ -738,6 +751,7 @@ function startPreview() {
                 return;
             }
             if(await drawPreviewFrame(next,generation)) {
+                speaker.sync(next/fps);
                 project.select(project.at(next).frameId, false);
                 updateFramesUI();
                 prefetch();
@@ -748,6 +762,7 @@ function startPreview() {
 }
 
 function stopPreview() {
+    speaker.pause();
     playing = false;
     previewGeneration++;
     previewBtn.querySelector("path").setAttribute("d","M6 3L21 12L6 21Z");
@@ -858,7 +873,14 @@ information.addEventListener("slotchange", updateLayout);
 updateLayout();
 const fullscreenButton = field("afx-fullscreen");
 fullscreenButton.addEventListener("click", toggleFullscreen);
+const timelineToggle = field("timeline-toggle");
+timelineToggle.onclick = () => {
+    timelineToggle.setAttribute("aria-expanded", String(timelineToggle.getAttribute("aria-expanded") !== "true"));
+    drawSound();
+    renderWindow(project.index);
+};
 function updateFullscreen() {
+    timelineToggle.setAttribute("aria-expanded", "false");
     const active = document.fullscreenElement === host;
     fullscreenButton.hidden = !document.fullscreenEnabled;
     fullscreenButton.title = active ? "Выйти из полноэкранного режима (F)" : "На весь экран (F)";
@@ -1055,6 +1077,423 @@ function markChanged() {
     }));
 }
 
+const speaker = new PpaaaaaFormat.SoundPlayer();
+const emptySound = () => ({mode:"loop",files:[],clips:[]});
+let sound = emptySound(), buffers = [], selected = -1, recording, mic, session = 0;
+const past = [], future = [];
+const rate = () => Math.min(config.limits.maxFps,Math.max(1,Math.round(+field("modal-fps").value || 10)));
+const lanes = field("lanes"), scroll = field("audio-scroll");
+const position = () => project.index / rate();
+function updateTime() {
+    field("timecode").textContent = position().toFixed(2) + " / " + (project.length/rate()).toFixed(2) + " с";
+    const cursor = lanes.querySelector("i");
+    if (cursor) cursor.style.left = project.index*STEP+"px";
+}
+function drawSound() {
+    lanes.dataset.count=String(project.length);
+    const scale = rate()*STEP;
+    const {clips} = sound;
+    const width = Math.max(project.length*STEP,...clips.map(c => (c.at+c.length)*scale));
+    lanes.style.width = Math.ceil(width)+"px";
+    lanes.style.height = 18 + Math.max(0,...clips.map(c=>c.track+1))*39+"px";
+    lanes.replaceChildren();
+    const left = scroll.scrollLeft, right = left + scroll.clientWidth + 100;
+    for (let i=Math.floor(left/scale); i*scale<Math.min(right,width); i++) {
+        const label = document.createElement("span");
+        label.textContent = i+" с";
+        label.style.left = i*scale+"px";
+        lanes.append(label);
+    }
+    clips.forEach((c,i) => {
+        const x = c.at*scale, start = Math.max(left,x), end = Math.min(right,x+c.length*scale);
+        if (start >= end) return;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.ceil(end-start);
+        canvas.height = 36;
+        canvas.style.left = start+"px";
+        canvas.style.top = (18+c.track*39)+"px";
+        canvas.style.opacity = c.muted ? ".45" : "1";
+        canvas.classList.toggle("active",i===selected);
+        const ctx = canvas.getContext("2d"), buffer = buffers[c.file], data = buffer.getChannelData(0);
+        ctx.fillStyle = "#b5fbe3";
+        for (let j=0;j<canvas.width;j++) {
+            const from = Math.floor((c.start+(start-x+j)/scale)*buffer.sampleRate);
+            let peak = 0;
+            for (let k=from;k<Math.min(data.length,from+buffer.sampleRate/scale);k+=3)
+                peak = Math.max(peak,Math.abs(data[k]));
+            ctx.fillRect(j,17-peak*16,1,1+peak*32);
+        }
+        canvas.onpointerdown = e => {
+            if (fileBusy || recording) return;
+            canvas.setPointerCapture(e.pointerId);
+            selected=i;
+            canvas.onpointermove = move => canvas.style.transform =
+                "translateX("+Math.max(-x,move.clientX-e.clientX)+"px)";
+            canvas.onpointerup = up => {
+                if (sound.clips[i] !== c) return;
+                const at = Math.max(0,c.at+(up.clientX-e.clientX)/scale);
+                if (at !== c.at) modify({...c,at});
+                else renderSound();
+            };
+            canvas.onpointercancel = renderSound;
+        };
+        lanes.append(canvas);
+    });
+    lanes.append(document.createElement("i"));
+    updateTime();
+}
+function renderSound() {
+    field("sound-mode").value = sound.mode;
+    field("sound-undo").disabled = !past.length;
+    field("sound-redo").disabled = !future.length;
+    drawSound();
+    const tools = field("clip-tools"), c = sound.clips[selected];
+    tools.replaceChildren();
+    if (!c) return;
+    for (const [key,label] of Object.entries({track:"Дорожка",at:"Начало, с",start:"Отступ, с",
+        length:"Длина, с",volume:"Громкость, %",fadeIn:"Появление, с",fadeOut:"Затухание, с"})) {
+        const wrap = document.createElement("label"), input = document.createElement("input");
+        wrap.textContent = label+" ";
+        input.type = "number";
+        input.step = ["track","volume"].includes(key) ? 1 : .01;
+        input.min = key==="track" ? 1 : 0;
+        input.value = key==="track" ? c.track+1 : key==="volume" ? Math.round(c.volume*100) : +c[key].toFixed(4);
+        input.onchange = () => {
+            const v = input.valueAsNumber;
+            const next = {...c,[key]:key==="track" ? v-1 : key==="volume" ? v/100 : v};
+            if (key==="start") next.length = c.start+c.length-v;
+            modify(next);
+        };
+        wrap.append(input);
+        tools.append(wrap);
+    }
+    function button(label,action) {
+        const b = document.createElement("button");
+        b.type="button"; b.textContent=label; b.onclick=action; tools.append(b);
+    }
+    button(c.muted ? "Включить" : "Заглушить",()=>modify({...c,muted:!c.muted}));
+    button("Разрезать",()=>{
+        const t = position()-c.at;
+        if (t<=0 || t>=c.length) return alert("Выберите кадр внутри фрагмента");
+        modify({...c,length:t,fadeIn:Math.min(t,c.fadeIn),fadeOut:0},
+            {...c,at:c.at+t,start:c.start+t,length:c.length-t,fadeIn:0,fadeOut:Math.min(c.length-t,c.fadeOut)});
+    });
+    button("Удалить",()=>modify());
+}
+function modify(...items) {
+    const clips = sound.clips.slice();
+    clips.splice(selected,1,...items);
+    const used = [...new Set(clips.map(c=>c.file))];
+    commitSound({...sound,files:used.map(i=>sound.files[i]),clips:clips.map(c=>({...c,file:used.indexOf(c.file)}))},
+        used.map(i=>buffers[i]));
+}
+function commitSound(next, decoded=buffers, stack=past, clear=true) {
+    try {
+        if (fileBusy || recording) return;
+        PpaaaaaFormat.checkSound(next);
+        if (next.clips.some(c=>c.start+c.length>decoded[c.file].duration+.001))
+            throw Error("Фрагмент выходит за границы записи");
+        if (playing) stopPreview();
+        speaker.prepare(null);
+        stack.push({sound,buffers});
+        if (stack.length>20) stack.shift();
+        if (clear) future.length=0;
+        sound=next; buffers=decoded;
+        selected=Math.min(selected,sound.clips.length-1);
+        markChanged();
+    } catch (error) { alert(error.message); }
+    finally { renderSound(); }
+}
+function historyStep(from,to) {
+    if (!from.length || fileBusy || recording) return;
+    const state=from.pop();
+    commitSound(state.sound,state.buffers,to,false);
+}
+field("sound-undo").onclick=()=>historyStep(past,future);
+field("sound-redo").onclick=()=>historyStep(future,past);
+field("sound-mode").onchange=e=>commitSound({...sound,mode:e.target.value});
+field("modal-fps").addEventListener("change",()=>{
+    if (playing) stopPreview();
+    speaker.prepare(null);
+    field("modal-fps").value=rate();
+    drawSound();
+});
+framesStrip.addEventListener("scroll",()=>{scroll.scrollLeft=framesStrip.scrollLeft;});
+scroll.onscroll=()=>{
+    if (scroll.scrollLeft<=framesStrip.scrollWidth-framesStrip.clientWidth)
+        framesStrip.scrollLeft=scroll.scrollLeft;
+    drawSound();
+};
+field("add-sound").onclick=()=>field("sound-file").click();
+field("sound-file").onchange=e=>{
+    const file=e.target.files[0];
+    e.target.value="";
+    if (file) addSound(file,position());
+};
+async function addSound(file,at) {
+    const previous=sound;
+    try {
+        const files=[...sound.files,file];
+        PpaaaaaFormat.checkSound({...sound,files});
+        const [buffer]=await PpaaaaaFormat.decodeSound({...emptySound(),files:[file]});
+        if (previous!==sound || !connected) return;
+        if (buffers.reduce((n,b)=>n+b.duration,buffer.duration)>900) throw Error("Лимит звука - 15 минут");
+        const track=Math.min(15,Math.max(-1,...sound.clips.map(c=>c.track))+1);
+        selected=sound.clips.length;
+        commitSound({...sound,files,clips:[...sound.clips,{track,file:files.length-1,at,start:0,
+            length:buffer.duration,volume:1,muted:false,fadeIn:0,fadeOut:0}]},[...buffers,buffer]);
+        scroll.scrollTop=scroll.scrollHeight;
+    } catch (error) { alert("Не удалось добавить звук. "+error.message); }
+}
+// Finite WebM with one VP8 track and an optional Opus track. Timestamps are
+// derived from frame/sample indices, independent of browser timer throttling.
+async function encodeWebM(canvas,frames,meta,audio,duration,progress) {
+    const bytes=(...values)=>new Uint8Array(values);
+    const uint=n=>{
+        const values=[n&255];
+        while ((n=Math.floor(n/256))) values.unshift(n&255);
+        return new Uint8Array(values);
+    };
+    const float=n=>{
+        const data=new DataView(new ArrayBuffer(8));
+        data.setFloat64(0,n);
+        return data.buffer;
+    };
+    function element(id,...parts) {
+        const payload=new Blob(parts);
+        if (payload.size>=0xfffffff) throw Error("Слишком большой WebM");
+        return new Blob([uint(id),uint(0x10000000+payload.size),payload]);
+    }
+    const header=element(0x1a45dfa3,element(0x4282,"webm"),element(0x4287,uint(4)),
+        element(0x4285,uint(2)));
+    const info=element(0x1549a966,element(0x2ad7b1,uint(1000000)),
+        element(0x4489,float(duration*1000)),element(0x4d80,"Animate FX"),element(0x5741,"Animate FX"));
+    const {width,height}=canvas;
+    const tracks=[element(0xae,element(0xd7,uint(1)),element(0x73c5,uint(1)),
+        element(0x83,uint(1)),element(0x86,"V_VP8"),
+        element(0x23e383,uint(Math.round(1e9/meta.fps))),
+        element(0xe0,element(0xb0,uint(width)),element(0xba,uint(height))))];
+    const packets=[];
+    let size=0, failure, opus, privateData;
+    const error=e=>{failure=e;};
+    const output=track=>(chunk,config)=>{
+        if (failure) return;
+        if ((size+=chunk.byteLength)>PpaaaaaFormat.LIMITS.archive) {
+            failure=Error("Превышен лимит WebM");
+            return;
+        }
+        if (track===2 && config?.decoderConfig?.description) privateData=config.decoderConfig.description;
+        const data=new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        packets.push({track,data,time:Math.max(0,Math.round(chunk.timestamp/1000)),key:chunk.type==="key"});
+    };
+    const video=new VideoEncoder({output:output(1),error});
+    try {
+        video.configure({codec:"vp8",width,height,framerate:meta.fps,bitrate:4000000,
+            hardwareAcceleration:"prefer-software",latencyMode:"realtime"});
+        const ctx=canvas.getContext("2d");
+        const count=Math.ceil(duration*meta.fps);
+        for (let i=0;i<count;i++) {
+            if (failure) throw failure;
+            if (!connected) throw Error("Редактор закрыт");
+            const j=i%frames.length;
+            const bitmap=await createImageBitmap(frames[j]);
+            ctx.fillStyle=meta.frame_backgrounds[j];
+            ctx.fillRect(0,0,meta.width,meta.height);
+            ctx.drawImage(bitmap,0,0);
+            bitmap.close();
+            const frame=new VideoFrame(canvas,{timestamp:Math.round(i*1e6/meta.fps)});
+            try { video.encode(frame,{keyFrame:i%(meta.fps*2)===0}); }
+            finally { frame.close(); }
+            if (video.encodeQueueSize>=4) await video.flush();
+            progress(i/count*(audio?.length ? .75 : 1));
+        }
+        await video.flush();
+        if (audio) {
+            opus=new AudioEncoder({output:output(2),error});
+            opus.configure({codec:"opus",numberOfChannels:2,sampleRate:48000,bitrate:128000});
+            const channels=[audio.getChannelData(0),audio.getChannelData(1)];
+            const samples=Math.ceil(duration*48000);
+            for (let i=0;i<samples;i+=960) {
+                if (failure) throw failure;
+                if (!connected) throw Error("Редактор закрыт");
+                const n=Math.min(960,samples-i), data=new Float32Array(2*n);
+                for (let j=0;j<n;j++) {
+                    const pos=(i+j)*audio.sampleRate/48000;
+                    if (pos>=audio.length && meta.sound.mode!=="music") break;
+                    const k=Math.floor(pos)%audio.length, f=pos-Math.floor(pos);
+                    for (let c=0;c<2;c++) {
+                        const src=channels[c];
+                        data[c*n+j]=src[k]*(1-f)+src[(k+1)%src.length]*f;
+                    }
+                }
+                const part=new AudioData({format:"f32-planar",numberOfChannels:2,numberOfFrames:n,
+                    sampleRate:48000,timestamp:Math.round(i*1e6/48000),data});
+                try { opus.encode(part); } finally { part.close(); }
+                if (opus.encodeQueueSize>=100) await opus.flush();
+                progress(.75+.25*i/samples);
+            }
+            await opus.flush();
+            const head=privateData ?? bytes(79,112,117,115,72,101,97,100,1,2,56,1,128,187,0,0,0,0,0);
+            tracks.push(element(0xae,element(0xd7,uint(2)),element(0x73c5,uint(2)),
+                element(0x83,uint(2)),element(0x86,"A_OPUS"),element(0x63a2,head),
+                element(0x56aa,uint(6500000)),element(0x56bb,uint(80000000)),
+                element(0xe1,element(0xb5,float(48000)),element(0x9f,uint(2)))));
+        }
+    } finally {
+        if (video.state!=="closed") video.close();
+        if (opus && opus.state!=="closed") opus.close();
+    }
+    if (failure) throw failure;
+    const clusters=[];
+    let start=-1, blocks=[];
+    for (const {track,time,key,data} of packets.sort((a,b)=>a.time-b.time)) {
+        if (start<0 || time-start>=10000 || (track===1 && key && time>start)) {
+            if (blocks.length) clusters.push(element(0x1f43b675,...blocks));
+            start=time;
+            blocks=[element(0xe7,uint(start))];
+        }
+        const t=time-start;
+        blocks.push(element(0xa3,bytes(128+track,t>>8,t&255,key?128:0),data));
+    }
+    if (blocks.length) clusters.push(element(0x1f43b675,...blocks));
+    const file=new Blob([header,element(0x18538067,info,element(0x1654ae6b,...tracks),...clusters)],
+        {type:"video/webm"});
+    if (file.size>PpaaaaaFormat.LIMITS.archive) throw Error("Превышен лимит WebM");
+    return file;
+}
+
+field("video-export").onclick=async e=>{
+    const button=e.currentTarget;
+    if (playing || recording || fileBusy || !config.features.exportFile) return;
+    button.disabled=true;
+    const player=new PpaaaaaFormat.SoundPlayer();
+    let stream;
+    try {
+        const {meta,images}=checkedSnapshot({title:metadata().title || "Мульт"});
+        const {width,height,fps}=meta;
+        const canvas=document.createElement("canvas");
+        const scale=Math.min(1,1920/width,1080/height);
+        canvas.width=Math.max(2,Math.round(width*scale/2)*2);
+        canvas.height=Math.max(2,Math.round(height*scale/2)*2);
+        const ctx=canvas.getContext("2d");
+        ctx.scale(canvas.width/width,canvas.height/height);
+        const frames=await normalizedFrames(width,height,images);
+        const seconds=frames.length/fps;
+        player.prepare(meta.sound,buffers,seconds);
+        const audio=await player.buffer;
+        const duration=player.mode==="music" ? Math.max(seconds,audio.duration) : seconds;
+        if (window.VideoEncoder && (!audio || window.AudioEncoder)) {
+            const file=await encodeWebM(canvas,frames,meta,audio,duration,value=>{
+                button.textContent=Math.floor(value*100)+"%";
+            });
+            PpaaaaaFormat.download(file,meta.title,".webm");
+            return;
+        }
+        stream=canvas.captureStream(fps);
+        let output;
+        if (audio) {
+            player.ctx=new AudioContext();
+            await player.ctx.resume();
+            output=player.ctx.createMediaStreamDestination();
+            stream.addTrack(output.stream.getAudioTracks()[0]);
+        }
+        const recorder=new MediaRecorder(stream,{mimeType:audio ? "video/webm;codecs=vp8,opus" : "video/webm;codecs=vp8"});
+        const chunks=[];
+        let size=0;
+        recorder.ondataavailable=event=>{
+            chunks.push(event.data);
+            size+=event.data.size;
+        };
+        let failure;
+        recorder.onerror=e=>{failure=e.error;};
+        const done=new Promise(resolve=>recorder.onstop=resolve);
+        let started;
+        for (let i=0;i<Math.ceil(duration*fps);i++) {
+            if (!connected || size>PpaaaaaFormat.LIMITS.archive) throw Error("Экспорт прерван");
+            const index=i%frames.length;
+            const bitmap=await createImageBitmap(frames[index]);
+            ctx.fillStyle=meta.frame_backgrounds[index];
+            ctx.fillRect(0,0,width,height);
+            if (!i) {
+                recorder.start(500);
+                await player.play(0,output);
+                started=performance.now();
+            }
+            ctx.drawImage(bitmap,0,0);
+            bitmap.close();
+            stream.getVideoTracks()[0].requestFrame?.();
+            button.textContent=Math.floor(i*100/(duration*fps))+"%";
+            await new Promise(resolve=>setTimeout(resolve,started+(i+1)*1000/fps-performance.now()));
+        }
+        if (duration<.5) {
+            ctx.drawImage(canvas,0,0,width,height);
+            stream.getVideoTracks()[0].requestFrame?.();
+            await new Promise(resolve=>setTimeout(resolve,500));
+        }
+        recorder.stop();
+        await done;
+        if (failure) throw failure;
+        if (!size || size>PpaaaaaFormat.LIMITS.archive) throw Error("Проверьте размер видео");
+        PpaaaaaFormat.download(new Blob(chunks,{type:"video/webm"}),meta.title,".webm");
+    } catch (error) { alert("Не удалось создать видео. "+error.message); }
+    finally {
+        stream?.getTracks().forEach(t=>t.stop());
+        player.close();
+        button.disabled=false;
+        button.textContent="WebM";
+    }
+};
+const recordButton=field("record");
+function releaseMic() {
+    mic?.getTracks().forEach(t=>t.stop());
+    mic=null;
+    recording=null;
+    recordButton.textContent="Микрофон";
+}
+function cancelRecording() {
+    session++;
+    if (recording?.state==="recording") recording.stop();
+    releaseMic();
+}
+recordButton.onclick=async()=>{
+    if (recording?.state==="recording") return recording.stop();
+    if (recording) return cancelRecording();
+    if (fileBusy) return;
+    const token=++session;
+    recording={};
+    try {
+        if (playing) stopPreview();
+        const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+        if (token!==session) return stream.getTracks().forEach(t=>t.stop());
+        mic=stream;
+        const recorder=recording=new MediaRecorder(stream), chunks=[];
+        let size=0;
+        for (let n=3;n;n--) {
+            recordButton.textContent="Отмена ("+n+")";
+            await new Promise(resolve=>setTimeout(resolve,1000));
+            if (token!==session) return;
+        }
+        const at=position();
+        recorder.ondataavailable=e=>{
+            chunks.push(e.data);
+            if ((size+=e.data.size)>64*1024*1024 && recorder.state==="recording") recorder.stop();
+        };
+        recorder.onstop=()=>{
+            if (token!==session) return;
+            releaseMic();
+            if (playing) stopPreview();
+            addSound(new Blob(chunks,{type:recorder.mimeType}),at);
+        };
+        recorder.start(1000);
+        setTimeout(()=>{if (recorder.state==="recording") recorder.stop();},900000);
+        recordButton.textContent="Остановить запись";
+        startPreview();
+    } catch (error) {
+        if (token===session) { cancelRecording(); alert("Микрофон недоступен. "+error.message); }
+    }
+};
+
 let drafts;
 for (const id of ["modal-title", "modal-description", "modal-fps", "modal-tags"]) {
     field(id).addEventListener("input", markChanged);
@@ -1104,7 +1543,7 @@ function setMetadata(m) {
     field('modal-description').value = m.description;
 }
 function metadata() {
-    return {title:field('modal-title').value.trim(), description:field('modal-description').value.trim(),
+    return {...(sound.clips.length ? {sound} : {}),title:field('modal-title').value.trim(), description:field('modal-description').value.trim(),
         tags:readTags(),
         fps:Number(field('modal-fps').value), width:drawCanvas.width,height:drawCanvas.height,
         frame_backgrounds:project.ordered().map(frame => frame.background)};
@@ -1222,6 +1661,7 @@ function configure() {
     colorBtns = root.querySelectorAll(".color-btn");
     if (![...colorBtns].some(btn => btn.dataset.color === currentColor)) currentColor = inkBtn.dataset.color;
     selectColor(currentColor);
+    field("video-export").hidden = !config.features.exportFile;
     importBtn.hidden = !config.features.importFile;
     exportBtn.hidden = field("file-extension").hidden =
         root.querySelector('label[for="file-extension"]').hidden = !config.features.exportFile;
@@ -1243,7 +1683,8 @@ async function restoreState({images,meta,index,records,source}, signal, prepared
     const trusted = sourceOriginal && source && initialSource &&
         source.id === config.draftContext.project && source.revision === initialSource.revision &&
         source.count === initialSource.frameCount;
-    replaceState(images, meta, index, prepared, {draft:true, saved:records});
+    const decoded = meta.sound ? await PpaaaaaFormat.decodeSound(meta.sound,signal) : [];
+    replaceState(images, meta, index, prepared, {draft:true, saved:records,decoded});
     sourceOriginal = !!trusted;
     if (resume) {
         loader = createLoader(initialSource);
@@ -1272,6 +1713,13 @@ function replaceState(images, meta, index, prepared, options) {
     displayedImage = project.current.image;
     lastMouseCoords = null;
     setMetadata(meta);
+    cancelRecording();
+    speaker.prepare(null);
+    sound=meta.sound ?? emptySound();
+    buffers=options.decoded ?? [];
+    past.length=future.length=0;
+    selected=sound.clips.length-1;
+    renderSound();
     drawCtx.drawImage(image, 0, 0, meta.width, meta.height);
     drawOnionSkin();
     updateFramesUI();
@@ -1301,6 +1749,7 @@ async function openProject(input, options, local, initial = false) {
             return prepared.accept(bitmap, blob, index === 0);
         };
         const {meta, images} = await AnimateFXData.read(input, local, config.limits, signal, queue, accept);
+        const decoded = meta.sound ? await PpaaaaaFormat.decodeSound(meta.sound,signal) : [];
         await prepared.ensure(images[0], () => !signal.aborted);
         signal.throwIfAborted();
         if (initialized) {
@@ -1310,7 +1759,7 @@ async function openProject(input, options, local, initial = false) {
         queue?.checkSource(signal);
         initialSource = resumable ? input : null;
         draftSource = initialSource ? {id:config.draftContext.project, revision:input.revision, count:images.length} : null;
-        replaceState(images, meta, 0, prepared, {editableOriginal:!local && input.editableOriginal === true});
+        replaceState(images, meta, 0, prepared, {decoded,editableOriginal:!local && input.editableOriginal === true});
         initialized = true;
         loader = queue ?? null;
         sourceOriginal = !local && input.editableOriginal === true;
@@ -1471,6 +1920,8 @@ function connect() {
 }
 
 function disconnect() {
+    cancelRecording();
+    speaker.close();
     refreshOnConnect = initialized;
     connected = false;
     document.removeEventListener("fullscreenchange", updateFullscreen);
