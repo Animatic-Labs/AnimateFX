@@ -250,6 +250,7 @@ const AnimateFXDraftStore = (() => {
 
 function createDrafts({newCache, automatic, restored, recoverMissing, field, context, snapshot, restoreState, busy, blocked, dirty, stopDrawing, drawing, limits}) {
     const status = field("draft-status");
+    const saving = "Сохранение...";
     const picker = field("draft-picker");
     const {owner, project} = context ?? status.dataset;
     const scope = owner + "/" + project;
@@ -291,7 +292,7 @@ function createDrafts({newCache, automatic, restored, recoverMissing, field, con
         }
         queued = next;
         const handle = db;
-        status.textContent = "Сохраняем в браузере…";
+        if (status.textContent !== saving) status.textContent = saving;
         pending = pending.then(async () => {
             const row = await store.save(handle, scope, next, previous?.row ? previous : null, limits());
             previous = {...next,row};
@@ -510,8 +511,10 @@ function createDrafts({newCache, automatic, restored, recoverMissing, field, con
     }
 
     function resume() {
-        if (status.textContent === "Сохранено в браузере" || status.textContent.startsWith("Правки сохранены."))
-            status.textContent = "";
+        if (!status.textContent || status.textContent === "Сохранено в браузере" ||
+            status.textContent.startsWith("Правки сохранены.")) {
+            status.textContent = saving;
+        }
         if (!finished) return;
         finished = false;
         // A new edit during publication belongs to a fresh draft. Reset only

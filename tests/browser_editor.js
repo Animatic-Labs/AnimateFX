@@ -332,6 +332,21 @@ async () => {
     db.close();
     assert(saved instanceof Blob && await pixels(saved) === both.join(),
         "Blob draft retains the restored first stroke and transparent pixels");
+    surface.toBlob = realEncode;
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    const height = status.offsetHeight;
+    const scroll = window.scrollY;
+    for (const x of [0.3, 0.4]) {
+        stroke(x);
+        assert(status.textContent === "Сохранение...", "saving after each stroke");
+        assert(height > 0 && status.offsetHeight === height && window.scrollY === scroll,
+            "stable draft status during drawing");
+    }
+    for (let i=0; i<500 && status.textContent === "Сохранение..."; i++) {
+        await new Promise(resolve => setTimeout(resolve,10));
+    }
+    assert(status.textContent === "Сохранено в браузере" && status.offsetHeight === height &&
+        window.scrollY === scroll, "stable draft status after saving");
     race.remove();
     second.remove();
     first.remove();
