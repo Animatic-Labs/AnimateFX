@@ -78,14 +78,24 @@ const AnimateFXTemplate = (() => {
                         </button>
                     </div>
 
-                    <button id="pa-open" type="button" aria-haspopup="dialog">Палитра</button>
+                    <button id="pa-open" class="tool-btn" type="button" aria-haspopup="dialog" title="Палитра" aria-label="Палитра">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <path fill="none" stroke="currentColor" stroke-width="1.8" d="M12 2a10 10 0 1 0 0 20c3 0 3-2 2-4s0-3 2-3h2c7 0 4-13-6-13Z"/>
+                            <circle cx="6.5" cy="12" r="1.5"/><circle cx="9" cy="7.5" r="1.5"/><circle cx="14" cy="6.7" r="1.5"/><circle cx="18" cy="10" r="1.5"/>
+                        </svg>
+                    </button>
+                    <button id="pa-colors" class="tool-btn" type="button" aria-label="Поменять цвета местами (X)"><i></i><i></i></button>
+                    <button type="button" class="tool-btn" id="timeline-toggle" aria-expanded="false" aria-controls="timeline" title="Кадры и звук" aria-label="Кадры и звук">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                            <rect x="2" y="3" width="20" height="18" rx="2"/><path d="M7 3v18M17 3v18M2 9h5m10 0h5M2 15h5m10 0h5M7 12h10"/>
+                        </svg>
+                    </button>
                     <button type="button" class="tool-btn ms-auto" id="afx-fullscreen" hidden>
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                              stroke-width="2" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
                     </button>
                 </div>
 
-                <button type="button" id="timeline-toggle" aria-expanded="false" aria-controls="timeline">Кадры и звук</button>
                 <section id="timeline">
                 <div class="sound-tools">
                     <label>FPS <input type="number" id="modal-fps" value="10" min="1" max="30"></label>
@@ -131,6 +141,8 @@ const AnimateFXTemplate = (() => {
                 </dialog>
 
                 <p><strong>Горячие клавиши</strong><br>
+                    X - поменять цвета местами<br>
+                    P - пипетка<br>
                     C - копировать кадр<br>
                     V - вставить кадр<br>
                     Влево / вправо - выбрать кадр<br>
@@ -153,14 +165,15 @@ const AnimateFXTemplate = (() => {
 
 <dialog id="pa" aria-label="Палитра">
   <div class="pa-row"><strong>Палитра</strong><button id="pa-close">Готово</button></div>
-  <div class="pa-row"><button id="pa-line">Контур</button><button id="pa-swap" title="Поменять цвета местами">⇄</button><button id="pa-fill">Заливка</button></div>
+  <div class="pa-row"><button id="pa-line">Основной</button><button id="pa-swap" title="Поменять цвета местами">⇄</button><button id="pa-fill">Второй</button></div>
   <div class="pa-row"><button class="color-btn ink-color" data-color="#000000"></button><button id="pa-mix">Подобрать цвет</button><button id="pa-pick">Пипетка (P)</button></div>
   <section id="pa-picker" hidden>
     <select id="pa-mode" aria-label="Способ выбора"><option>Тон, насыщенность, яркость</option><option>RGB</option><option>Цветовой круг</option></select>
     <div id="pa-plane"><canvas id="pa-map" width="180" height="180"></canvas><i></i></div>
     <input id="pa-slider" type="range" min="0" max="360">
     <div id="pa-rgb"></div>
-    <div class="pa-row"><button id="pa-old" title="Вернуть исходный цвет">Было</button><input id="pa-hex" maxlength="7" aria-label="HEX"><button id="pa-add">+ В палитру</button></div>
+    <div class="pa-row"><button id="pa-old" aria-label="Вернуть исходный цвет"></button><input id="pa-hex" maxlength="7" aria-label="HEX"><button id="pa-add">+ В палитру</button></div>
+    <div class="pa-row" id="pa-actions" hidden><button id="pa-remove">Удалить цвет</button><button id="pa-cancel">Отмена</button></div>
     <label><input id="pa-auto" type="checkbox" checked> Добавлять цвет при закрытии</label>
   </section>
   <div id="palette" class="pa-grid"></div>
@@ -170,7 +183,22 @@ const AnimateFXTemplate = (() => {
     <select id="pa-list" aria-label="Сохранённые палитры"></select>
     <div id="pa-preview" class="pa-grid"></div>
     <div class="pa-row"><button id="pa-load">Загрузить</button><button id="pa-merge">Объединить</button><button id="pa-delete">Удалить</button></div>
-    <button id="pa-download">Скачать палитры JSON</button>
+    <div class="pa-row">
+      <button id="pa-download">Скачать .bennisla</button>
+      <button id="pa-import">Импортировать</button>
+      <input id="pa-files" type="file" accept=".bennisla" multiple hidden>
+    </div>
+    <dialog id="pa-conflict" aria-labelledby="pa-question">
+      <form method="dialog">
+        <p id="pa-question"></p>
+        <div class="pa-row"><input id="pa-rename" maxlength="48" aria-label="Новое название" placeholder="Новое название"></div>
+        <div class="pa-row">
+          <button value="rename">Переименовать</button>
+          <button value="replace">Заменить</button>
+          <button value="skip" autofocus>Пропустить</button>
+        </div>
+      </form>
+    </dialog>
   </section>
   <output id="pa-note"></output>
 </dialog>
