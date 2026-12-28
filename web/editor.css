@@ -321,7 +321,7 @@ canvas {
 .afx .toolbar {background:var(--afx-toolbar-background, var(--bs-body-bg, #fff));}
 .afx .editor-left, .afx .canvas-container, .afx .canvas-wrapper {max-width:100%;}
 .afx .col-auto {min-width:0;}
-.afx .frames-strip {max-width:min(700px, 100%);}
+.afx .frames-strip {max-width:100%;}
 .afx #palette {flex-wrap:wrap;}
 .afx #saveModal {width:min(500px,95vw);padding:0;border:0;border-radius:8px;}
 .afx #saveModal .modal-dialog {margin:0;pointer-events:auto;}
@@ -351,7 +351,13 @@ canvas {
 .afx.embedded .frames-strip {background:var(--bs-tertiary-bg);}
 #afx-fullscreen[aria-pressed=true] svg {transform:scale(.8);}
 
-#timeline {width:100%; max-width:min(700px, 100%); min-width:0;}
+#timeline {
+    contain:inline-size;
+    width:100%;
+    max-width:min(var(--timeline-width, 700px), 100%);
+    min-width:0;
+    margin-inline:auto;
+}
 #timeline-toggle {display:none;}
 :host(:fullscreen) #timeline-toggle {display:block; margin:auto;}
 :host(:fullscreen) #timeline-toggle[aria-expanded=false] + #timeline {display:none;}

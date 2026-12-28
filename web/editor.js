@@ -328,11 +328,15 @@ const track = framesStrip.querySelector(".frame-track");
 const bindings = new WeakMap();
 let previousWidth = 0;
 const resizeTimeline = new ResizeObserver(() => {
+    if (connected && document.fullscreenElement !== host && drawCanvas.offsetWidth) {
+        field("timeline").style.setProperty("--timeline-width",drawCanvas.offsetWidth+"px");
+    }
     if (!connected) return;
     const index = wanted === null ? project.index : project.indexOf(wanted);
     const left = index * STEP - framesStrip.scrollLeft;
     const visible = left >= 0 && left < previousWidth;
     renderWindow(visible ? index : null);
+    if (initialized) drawSound();
 });
 
 function createSlot() {
@@ -1909,6 +1913,7 @@ function connect() {
     document.addEventListener("fullscreenchange", updateFullscreen);
     document.addEventListener("keydown", pageShortcut);
     resizeTimeline.observe(framesStrip);
+    resizeTimeline.observe(drawCanvas);
     loader?.resume();
     if (refreshOnConnect) {
         loadCurrentFrame().then(ok => { if (ok && connected) drawOnionSkin(); });

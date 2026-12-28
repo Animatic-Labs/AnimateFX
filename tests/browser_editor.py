@@ -1,7 +1,9 @@
 """Run with Python, Playwright and TEST_BROWSER, without Django."""
 import os
+import wave
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from threading import Thread
 
@@ -9,6 +11,43 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
+
+
+class TestAssets(SimpleHTTPRequestHandler):
+    def end_headers(self):
+        # Repeated Shadow DOM mounts reuse the same static stylesheets.
+        if self.path.endswith(".css"):
+            self.send_header("Cache-Control", "private, max-age=300")
+        super().end_headers()
+
+
+def check_timeline(page):
+    def layout():
+        return page.evaluate("""() => {
+            const root = editor.shadowRoot;
+            const rect = s => root.querySelector(s).getBoundingClientRect();
+            const right = rect(".col");
+            return [rect(".editor-left").width, right.x, right.y];
+        }""")
+
+    before = layout()
+    data = BytesIO()
+    with wave.open(data, "wb") as stream:
+        stream.setparams((1, 2, 8000, 0, "NONE", ""))
+        stream.writeframes(bytes(480000))
+    page.locator("#sound-file").set_input_files({
+        "name": "long.wav",
+        "mimeType": "audio/wav",
+        "buffer": data.getvalue(),
+    })
+    page.locator("#lanes canvas").first.wait_for()
+    assert layout() == before
+    assert page.evaluate("""() => {
+        const get = id => editor.shadowRoot.getElementById(id);
+        const area = get("audio-scroll");
+        return area.scrollWidth > area.clientWidth &&
+            get("timeline").offsetWidth <= get("draw-canvas").offsetWidth;
+    }""")
 
 
 def check(browser, url):
@@ -85,12 +124,14 @@ def check(browser, url):
         r for r in local_requests
         if r.startswith(("http:", "https:")) and not r.endswith("favicon.png")
     ], local_requests
+    check_timeline(page)
+    assert not errors, errors
     page.close()
     print("OK", url)
 
 
 if __name__ == "__main__":
-    handler = partial(SimpleHTTPRequestHandler, directory=str(WEB))
+    handler = partial(TestAssets, directory=str(WEB))
     with sync_playwright() as pw, ThreadingHTTPServer(
         ("127.0.0.1", 0), handler
     ) as server:
