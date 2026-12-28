@@ -40,7 +40,6 @@ const saveBtn = field('save-btn');
 const pencilTool = field('pencil-tool');
 const eraserTool = field('eraser-tool');
 const sizeBtns = root.querySelectorAll('.size-btn');
-let colorBtns = root.querySelectorAll('.color-btn');
 const framesStrip = field('frames-strip');
 const dialog = field("saveModal");
 for (const close of dialog.querySelectorAll("[data-close]"))
@@ -66,10 +65,7 @@ function currentBg() {
     return project.current?.background ?? WHITE;
 }
 
-function selectColor(color) {
-    colorBtns.forEach(b => b.classList.toggle('active', b.dataset.color === color));
-    currentColor = color;
-}
+
 
 // Показать фон текущего кадра: подложка холста (CSS-переменная в
 // editor.css) и кнопка "чернил" в палитре - контрастный к фону цвет. Если
@@ -83,7 +79,8 @@ function applyBackground() {
     inkBtn.style.background = ink;
     inkBtn.title = ink === WHITE ? 'Белый' : 'Чёрный';
     inkBtn.setAttribute("aria-label", inkBtn.title);
-    selectColor(currentColor === oldInk || currentColor === bg ? ink : currentColor);
+    if (ink !== oldInk && (currentColor === oldInk || currentColor === bg)) currentColor = ink;
+    refreshColors();
 }
 
 // Перекрасить чернила текущего кадра (from -> to, чёрное <-> белое) при
@@ -596,6 +593,7 @@ function getCanvasCoords(e) {
 function startDrawing(e) {
     drawCanvas.focus({preventScroll:true});
     if (!editable()) return;
+    if (sampling) return sampleCanvas(e);
     drawing = true;
     cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
     const coords = getCanvasCoords(e);
@@ -603,7 +601,7 @@ function startDrawing(e) {
         drawCtx.globalCompositeOperation = 'destination-out';
     } else {
         drawCtx.globalCompositeOperation = 'source-over';
-        drawCtx.strokeStyle = currentColor;
+        drawCtx.strokeStyle = e.button === 2 || (e.pointerType === "touch" && targetFill) ? fillColor : currentColor;
     }
     drawCtx.lineWidth = brushSize;
     drawCtx.lineCap = 'round';
@@ -633,6 +631,19 @@ function stopDrawing() {
     }
 }
 
+drawCanvas.oncontextmenu = e => e.preventDefault();
+drawCanvas.addEventListener("pointerdown", e => {
+    if (e.pointerType === "mouse" || !e.isPrimary) return;
+    e.preventDefault();
+    drawCanvas.setPointerCapture(e.pointerId);
+    startDrawing(e);
+});
+drawCanvas.addEventListener("pointermove", e => {
+    if (e.pointerType !== "mouse" && e.isPrimary) draw(e);
+});
+drawCanvas.addEventListener("lostpointercapture", e => {
+    if (e.pointerType !== "mouse" && e.isPrimary) stopDrawing();
+});
 drawCanvas.addEventListener('mousedown', startDrawing);
 drawCanvas.addEventListener('mousemove', (e) => {
     const coords = getCanvasCoords(e);
@@ -809,9 +820,390 @@ sizeBtns.forEach(btn => {
     });
 });
 
-colorBtns.forEach(btn => {
-    btn.addEventListener('click', () => selectColor(btn.dataset.color));
+const pa = name => field("pa-" + name);
+const paletteDialog = field("pa");
+const paletteKey = "animatefx.palettes.v1";
+const standard = "000000 333333 666666 999999 cccccc ffffff ff0000 ff7800 ffda00 bafa00 00eb58 00ffc8 ff8080 ffb785 fff08a dfff80 80ff98 80ffd9 00ffff 0099ff 002aff 9900ff ff00cd ff006a 80ffff 80caff 8095ff cc80ff ff80e6 ff80b5".split(" ").map(x => "#" + x);
+const unique = colors => [...new Set(colors.map(c => c.toLowerCase()))];
+const validHex = value => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+let defaults = [], colors = [], library = [];
+let fillColor = "#ff0000", targetFill = false, editing = false, sampling = false;
+const paletteColor = () => targetFill ? fillColor : currentColor;
+const note = message => pa("note").textContent = message;
+
+function paintButton(button, color) {
+    button.style.background = color;
+    const [r,g,b] = channels(color);
+    button.style.color = r*299 + g*587 + b*114 > 145000 ? "#111" : "#fff";
+}
+
+function refreshColors() {
+    paintButton(pa("line"), currentColor);
+    paintButton(pa("fill"), fillColor);
+    pa("line").setAttribute("aria-pressed", !targetFill);
+    pa("fill").setAttribute("aria-pressed", targetFill);
+    pa("open").style.background = "linear-gradient(90deg," + currentColor + " 50%," + fillColor + " 50%)";
+    pa("open").title = "Палитра · " + currentColor + " / " + fillColor;
+    for (const btn of root.querySelectorAll(".color-btn")) {
+        const c = btn.dataset.color;
+        btn.classList.toggle("active", c === paletteColor());
+        if (btn !== inkBtn) {
+            btn.textContent = editing && btn.parentNode === field("palette") ? "×" :
+                (c === currentColor ? "К" : "") + (c === fillColor ? "З" : "");
+        }
+    }
+}
+
+function choose(color, fill = targetFill, reset = true) {
+    targetFill = fill;
+    if (fill) fillColor = color;
+    else currentColor = color;
+    refreshColors();
+    if (reset && !pa("picker").hidden) startMixer();
+}
+
+function grid(container, values) {
+    container.replaceChildren();
+    for (const c of values) {
+        const btn = document.createElement("button");
+        btn.className = "color-btn";
+        btn.title = btn.dataset.color = c;
+        btn.setAttribute("aria-label", c);
+        paintButton(btn, c);
+        btn.onclick = e => {
+            if (editing && container === field("palette")) {
+                colors = colors.filter(x => x !== c);
+                renderPalette();
+            } else choose(c, e.pointerType === "mouse" ? false : targetFill);
+        };
+        btn.oncontextmenu = e => {
+            e.preventDefault();
+            if (!editing) choose(c, true);
+        };
+        container.append(btn);
+    }
+}
+
+function renderPalette() {
+    grid(field("palette"), colors);
+    refreshColors();
+}
+
+function configurePalette() {
+    const next = unique([...config.palette, ...standard]);
+    if (next.join() === defaults.join()) return;
+    defaults = next;
+    colors = defaults.slice();
+    renderPalette();
+}
+
+function editColors(active) {
+    editing = active;
+    pa("clear").hidden = !active;
+    pa("edit").textContent = active ? "Завершить" : "Изменить";
+    note(active ? "Нажмите на цвет, чтобы удалить его." : "");
+    refreshColors();
+}
+
+function addColors(values) {
+    const next = unique([...colors, ...values]);
+    if (next.length === colors.length) return;
+    if (next.length > 512) return note("В палитре помещается до 512 цветов.");
+    colors = next;
+    renderPalette();
+}
+
+pa("open").onclick = () => {
+    if (sampling) toggleSample();
+    paletteDialog.showModal();
+};
+pa("close").onclick = () => paletteDialog.close();
+paletteDialog.onclose = () => {
+    finishMixer();
+    editColors(false);
+    pa("saved").hidden = true;
+};
+inkBtn.onclick = () => choose(inkBtn.dataset.color);
+for (const fill of [false,true]) {
+    pa(fill ? "fill" : "line").onclick = () => {
+        const same = targetFill === fill;
+        targetFill = fill;
+        refreshColors();
+        if (same || !pa("picker").hidden) startMixer();
+    };
+}
+pa("swap").onclick = () => {
+    [currentColor, fillColor] = [fillColor, currentColor];
+    refreshColors();
+    if (!pa("picker").hidden) startMixer();
+};
+pa("edit").onclick = () => {
+    finishMixer();
+    editColors(!editing);
+};
+pa("clear").onclick = () => {
+    if (confirm("Очистить текущую палитру?")) {
+        colors = [];
+        renderPalette();
+    }
+};
+pa("reset").onclick = () => {
+    if (confirm("Заменить текущие цвета стандартными?")) {
+        colors = defaults.slice();
+        editColors(false);
+        renderPalette();
+    }
+};
+
+function previewPalette() {
+    const item = library[pa("list").selectedIndex];
+    grid(pa("preview"), item?.colors ?? []);
+    for (const id of ["load","merge","delete","list","download"]) pa(id).disabled = !item;
+    refreshColors();
+}
+
+function showLibrary(index = 0) {
+    pa("list").replaceChildren(...library.map(item => new Option(item.name)));
+    pa("list").selectedIndex = Math.min(index, library.length - 1);
+    previewPalette();
+}
+
+function readLibrary() {
+    const data = JSON.parse(localStorage.getItem(paletteKey) ?? "[]");
+    if (!Array.isArray(data) || data.length > 100 || !data.every(item =>
+        typeof item?.name === "string" && item.name.length <= 48 &&
+        Array.isArray(item.colors) && item.colors.length <= 512 && item.colors.every(validHex))) {
+        throw new Error("Invalid palette data");
+    }
+    return data.map(({name,colors}) => ({name, colors:unique(colors)}));
+}
+
+function storeLibrary(next, index) {
+    try {
+        if (JSON.stringify(readLibrary()) !== JSON.stringify(library)) {
+            note("Палитры изменились. Откройте список заново.");
+            return;
+        }
+        localStorage.setItem(paletteKey, JSON.stringify(next));
+    } catch {
+        note("Не удалось записать палитры. Проверьте доступ и место в браузере.");
+        return;
+    }
+    library = next;
+    showLibrary(index);
+    note("Изменения сохранены в этом браузере.");
+}
+
+pa("library").onclick = () => {
+    finishMixer();
+    editColors(false);
+    pa("saved").hidden = !pa("saved").hidden;
+    if (pa("saved").hidden) return;
+    try {
+        library = readLibrary();
+        pa("save").disabled = false;
+    } catch {
+        library = [];
+        pa("save").disabled = true;
+        note("Хранилище недоступно или данные повреждены.");
+    }
+    showLibrary();
+};
+pa("list").onchange = previewPalette;
+pa("save").onclick = () => {
+    const name = pa("name").value.trim();
+    if (!name || !colors.length) return note("Введите название и добавьте цвета.");
+    const next = library.slice();
+    let index = next.findIndex(item => item.name === name);
+    if (index >= 0 && !confirm("Заменить сохранённую палитру?")) return;
+    if (index < 0) index = next.length;
+    if (index >= 100 || colors.length > 512) return note("Лимит - 100 палитр по 512 цветов.");
+    next[index] = {name, colors:colors.slice()};
+    storeLibrary(next, index);
+};
+pa("delete").onclick = () => {
+    const i = pa("list").selectedIndex;
+    if (confirm("Удалить сохранённую палитру?")) storeLibrary(library.filter((_,j) => j !== i), i);
+};
+pa("merge").onclick = () => addColors(library[pa("list").selectedIndex].colors);
+pa("load").onclick = () => {
+    if (!confirm("Заменить текущую палитру?")) return;
+    colors = library[pa("list").selectedIndex].colors.slice();
+    renderPalette();
+};
+pa("download").onclick = () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(library)], {type:"application/json"}));
+    link.download = "palettes.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+
+function channels(hex) {
+    return hex.slice(1).match(/../g).map(x => parseInt(x,16));
+}
+const toHex = rgb => "#" + rgb.map(c => Math.round(c).toString(16).padStart(2,"0")).join("");
+const clampUnit = n => Math.max(0, Math.min(1,n));
+function hsvRgb(h,s,v) {
+    return [5,3,1].map(n => {
+        const k = (n + h / 60) % 6;
+        return 255 * v * (1 - s * clampUnit(Math.min(k,4-k)));
+    });
+}
+
+const mapCanvas = pa("map"), slider = pa("slider"), mode = pa("mode");
+let hue = 0, saturation = 0, value = 0, originalColor;
+function syncHSV(hex) {
+    const [r,g,b] = channels(hex);
+    const top = Math.max(r,g,b), diff = top - Math.min(r,g,b);
+    value = top / 255;
+    saturation = top ? diff / top : 0;
+    if (diff) hue = (360 + 60 * (top === r ? (g-b)/diff :
+        top === g ? 2+(b-r)/diff : 4+(r-g)/diff)) % 360;
+}
+
+const rgbFields = ["R","G","B"].map(label => {
+    const row = document.createElement("label");
+    row.textContent = label;
+    const pair = ["range","number"].map(type => {
+        const input = document.createElement("input");
+        input.type = type;
+        input.min = 0;
+        input.max = 255;
+        input.setAttribute("aria-label", label);
+        row.append(input);
+        input.oninput = () => {
+            if (!Number.isInteger(input.valueAsNumber) || !input.validity.valid) return;
+            const rgb = channels(paletteColor());
+            rgb["RGB".indexOf(label)] = input.valueAsNumber;
+            setRGB(toHex(rgb));
+        };
+        input.onchange = () => renderMixer();
+        return input;
+    });
+    pa("rgb").append(row);
+    return pair;
 });
+
+function setRGB(hex) {
+    choose(hex, targetFill, false);
+    syncHSV(hex);
+    renderMixer();
+}
+
+function finishMixer() {
+    if (pa("picker").hidden) return;
+    if (pa("auto").checked && originalColor !== paletteColor()) addColors([paletteColor()]);
+    pa("picker").hidden = true;
+}
+
+function startMixer() {
+    editColors(false);
+    pa("saved").hidden = true;
+    pa("picker").hidden = false;
+    originalColor = paletteColor();
+    paintButton(pa("old"), originalColor);
+    syncHSV(originalColor);
+    renderMixer();
+}
+
+function renderMixer() {
+    const hex = paletteColor(), rgb = channels(hex);
+    pa("hex").value = hex;
+    paintButton(pa("add"), hex);
+    const wheel = mode.selectedIndex === 2;
+    const numeric = mode.selectedIndex === 1;
+    pa("plane").hidden = slider.hidden = numeric;
+    pa("rgb").hidden = !numeric;
+    if (numeric) {
+        rgbFields.forEach((pair,i) => pair.forEach(input => input.value = rgb[i]));
+        return;
+    }
+    slider.setAttribute("aria-label", wheel ? "Яркость" : "Тон");
+    slider.max = wheel ? 255 : 360;
+    slider.value = wheel ? value * 255 : hue;
+    slider.style.background = wheel ? "linear-gradient(90deg,black," + toHex(hsvRgb(hue,saturation,1)) + ")" :
+        "linear-gradient(90deg,red,yellow,lime,cyan,blue,magenta,red)";
+    const angle = hue * Math.PI / 180;
+    const marker = pa("plane").lastElementChild;
+    marker.style.left = (wheel ? 50+50*saturation*Math.cos(angle) : 100*saturation) + "%";
+    marker.style.top = (wheel ? 50+50*saturation*Math.sin(angle) : 100*(1-value)) + "%";
+    const gradient = wheel ? "wheel" + value : "square" + hue;
+    if (mapCanvas.dataset.gradient === gradient) return;
+    mapCanvas.dataset.gradient = gradient;
+    const ctx = mapCanvas.getContext("2d");
+    const image = ctx.createImageData(180,180);
+    for (let y=0;y<180;y++) for (let x=0;x<180;x++) {
+        const a = x/89.5-1, b = y/89.5-1;
+        const radius = Math.hypot(a,b);
+        if (wheel && radius > 1) continue;
+        const pixel = wheel ? hsvRgb((360+Math.atan2(b,a)*180/Math.PI)%360,radius,value) :
+            hsvRgb(hue,x/179,1-y/179);
+        image.data.set(pixel,4*(180*y+x));
+        image.data[4*(180*y+x)+3] = 255;
+    }
+    ctx.putImageData(image,0,0);
+}
+
+function commitHSV() {
+    choose(toHex(hsvRgb(hue,saturation,value)),targetFill,false);
+    renderMixer();
+}
+mapCanvas.onpointerdown = e => {
+    mapCanvas.setPointerCapture(e.pointerId);
+    sampleMap(e);
+};
+mapCanvas.onpointermove = e => {
+    if (mapCanvas.hasPointerCapture(e.pointerId)) sampleMap(e);
+};
+function sampleMap(e) {
+    const rect = mapCanvas.getBoundingClientRect();
+    const x = clampUnit((e.clientX-rect.left)/rect.width);
+    const y = clampUnit((e.clientY-rect.top)/rect.height);
+    if (mode.selectedIndex === 2) {
+        hue = (360+Math.atan2(y-.5,x-.5)*180/Math.PI)%360;
+        saturation = clampUnit(2*Math.hypot(x-.5,y-.5));
+    } else {
+        saturation = x;
+        value = 1-y;
+    }
+    commitHSV();
+}
+slider.oninput = () => {
+    if (mode.selectedIndex === 2) value = slider.valueAsNumber/255;
+    else hue = slider.valueAsNumber;
+    commitHSV();
+};
+mode.onchange = renderMixer;
+pa("hex").oninput = e => {
+    const hex = e.target.value.toLowerCase();
+    if (validHex(hex)) setRGB(hex);
+};
+pa("hex").onchange = renderMixer;
+pa("old").onclick = () => setRGB(originalColor);
+pa("add").onclick = () => addColors([paletteColor()]);
+pa("mix").onclick = () => {
+    if (pa("picker").hidden) startMixer();
+    else finishMixer();
+};
+
+function toggleSample() {
+    sampling = !sampling;
+    pa("open").textContent = sampling ? "Пипетка" : "Палитра";
+    drawCanvas.style.cursor = sampling ? "crosshair" : "";
+    paletteDialog.close();
+    drawCanvas.focus();
+}
+pa("pick").onclick = toggleSample;
+function sampleCanvas(e) {
+    const {x,y} = getCanvasCoords(e);
+    const pixel = drawCtx.getImageData(Math.floor(x),Math.floor(y),1,1).data;
+    const alpha = pixel[3]/255;
+    const rgb = channels(currentBg()).map((bg,i) => bg*(1-alpha)+pixel[i]*alpha);
+    choose(toHex(rgb), e.button === 2 || (e.pointerType === "touch" && targetFill));
+    toggleSample();
+}
+
 
 // Переключение фона текущего кадра чёрный <-> белый. Остальные кадры не
 // меняются; чернила кадра перекрашиваются вместе с фоном (чёрное на белом
@@ -927,6 +1319,12 @@ function handleShortcut(e) {
             markChanged();
             updateFramesUI();
         }
+        return;
+    }
+
+    if (!e.repeat && (e.code === "KeyP" || (sampling && e.code === "Escape"))) {
+        e.preventDefault();
+        toggleSample();
         return;
     }
 
@@ -1601,6 +1999,7 @@ exportBtn.addEventListener("click", async () => {
         const title = metadata().title;
         const archive = await api.exportFile({format:extension.slice(1)});
         PpaaaaaFormat.download(archive, title, extension);
+        paletteDialog.close();
         dialog.close();
     } catch (error) {
         failSave(error.code === "LIMIT_EXCEEDED"
@@ -1648,21 +2047,7 @@ function configure() {
     const theme = config.appearance.theme;
     root.querySelector(".afx").dataset.bsTheme = theme === "auto"
         ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
-    const palette = field("palette");
-    palette.replaceChildren();
-    palette.hidden = !config.palette.length;
-    for (const color of config.palette) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "color-btn";
-        button.title = button.dataset.color = button.style.background = color;
-        button.setAttribute("aria-label", color);
-        button.addEventListener("click", () => selectColor(color));
-        palette.append(button);
-    }
-    colorBtns = root.querySelectorAll(".color-btn");
-    if (![...colorBtns].some(btn => btn.dataset.color === currentColor)) currentColor = inkBtn.dataset.color;
-    selectColor(currentColor);
+    configurePalette();
     field("video-export").hidden = !config.features.exportFile;
     importBtn.hidden = !config.features.importFile;
     exportBtn.hidden = field("file-extension").hidden =

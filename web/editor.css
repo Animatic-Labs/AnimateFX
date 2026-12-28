@@ -83,11 +83,7 @@ canvas {
     border: 2px solid #6c5a80;
     padding: 0;
 }
-/* "Чернила" (белый на чёрном фоне, чёрный на белом): цвет образца
-   ставят шаблон и editor.js inline-стилем */
-.color-btn.red {
-    background: #ff0000;
-}
+
 .color-btn.active {
     border-color: var(--afx-accent-color, #0d6efd);
     box-shadow: 0 0 0 2px var(--afx-selection-ring, rgba(13,110,253,.5));
@@ -321,7 +317,7 @@ canvas {
 .afx .editor-left, .afx .canvas-container, .afx .canvas-wrapper {max-width:100%;}
 .afx .col-auto {min-width:0;}
 .afx .frames-strip {max-width:100%;}
-.afx #palette {flex-wrap:wrap;}
+
 .afx #saveModal {width:min(500px,95vw);padding:0;border:0;border-radius:8px;}
 .afx #saveModal .modal-dialog {margin:0;pointer-events:auto;}
 .afx #saveModal .modal-content {border:0;}
@@ -379,3 +375,48 @@ canvas {
 #lanes canvas.active {outline:2px solid #ffc857; outline-offset:-2px;}
 #lanes span {position:absolute; white-space:nowrap;}
 #lanes i {position:absolute; width:2px; height:100%; background:#ef5858; pointer-events:none;}
+
+#pa-open {
+    border:1px solid var(--bs-border-color); border-radius:7px; padding:6px 10px;
+    color:white; font-weight:600; text-shadow:0 1px 3px black,0 0 3px black;
+}
+.afx #pa {
+    background:var(--bs-tertiary-bg); color:var(--bs-body-color);
+    border:1px solid var(--bs-border-color); border-radius:16px;
+    width:min(380px,96vw); max-width:96vw; padding:14px;
+    max-height:94dvh; box-shadow:0 12px 50px #0005;
+}
+#pa :is(button,input,select) {
+    background:var(--bs-body-bg); color:inherit; border:1px solid var(--bs-border-color);
+    border-radius:7px; min-height:38px; min-width:0; font-size:14px;
+}
+#pa button:not(:disabled):hover {border-color:var(--afx-accent-color,#0d6efd);}
+#pa button:disabled {opacity:.55;}
+#pa .pa-row,#pa-rgb label {
+    display:flex; align-items:center; gap:6px; margin-block:8px;
+    justify-content:space-between; flex-wrap:wrap;
+}
+#pa .pa-row > :is(button,input) {flex:1 1 auto;padding-inline:7px;}
+#pa .pa-row > :is(#pa-close,#pa-swap,.ink-color) {flex:none;min-width:40px;}
+#pa :is(#pa-line,#pa-fill) {min-height:48px;font-weight:bold;}
+#pa [aria-pressed=true],#pa .active {
+    outline:2px solid var(--afx-accent-color,#408cff); outline-offset:1px;
+}
+#pa .pa-grid {
+    display:grid; grid-template-columns:repeat(6,1fr); gap:5px;
+    max-height:265px; overflow:auto; padding:4px;
+}
+#pa .pa-grid button {width:100%;height:40px;font-weight:bold;}
+#pa select,#pa-slider {width:100%;padding-inline:6px;}
+#pa input {padding:4px;width:9ch;}
+#pa-rgb input[type=range] {flex:1;}
+#pa-slider {appearance:none;min-height:16px;padding:0;}
+#pa-plane {position:relative;width:180px;margin:12px auto;}
+#pa-map {border:none;background:transparent;}
+#pa-plane i {
+    position:absolute;pointer-events:none;width:12px;height:12px;border:2px solid white;
+    border-radius:50%;box-shadow:0 0 0 1px black;transform:translate(-50%,-50%);
+}
+#pa-note {font-size:14px;}
+#pa [hidden] {display:none!important;}
+#pa #pa-auto {width:18px;min-height:18px;vertical-align:middle;}

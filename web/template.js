@@ -78,15 +78,7 @@ const AnimateFXTemplate = (() => {
                         </button>
                     </div>
 
-                    <!-- Цвет -->
-                    <div class="tool-group">
-                        <!-- "Чернила": контрастный к фону кадра цвет - белый на
-                             чёрном, чёрный на белом; editor.js меняет его вместе с фоном -->
-                        <button type="button" class="color-btn ink-color active" data-color="#000000" style="background: #000000;" title="Чёрный"></button>
-                        <button type="button" class="color-btn red" data-color="#ff0000" title="Красный"></button>
-                    </div>
-
-                    <div id="palette" class="tool-group" hidden></div>
+                    <button id="pa-open" type="button" aria-haspopup="dialog">Палитра</button>
                     <button type="button" class="tool-btn ms-auto" id="afx-fullscreen" hidden>
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                              stroke-width="2" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
@@ -158,6 +150,30 @@ const AnimateFXTemplate = (() => {
 </div>
 
 <!-- Модальное окно сохранения (тёмная тема) -->
+
+<dialog id="pa" aria-label="Палитра">
+  <div class="pa-row"><strong>Палитра</strong><button id="pa-close">Готово</button></div>
+  <div class="pa-row"><button id="pa-line">Контур</button><button id="pa-swap" title="Поменять цвета местами">⇄</button><button id="pa-fill">Заливка</button></div>
+  <div class="pa-row"><button class="color-btn ink-color" data-color="#000000"></button><button id="pa-mix">Подобрать цвет</button><button id="pa-pick">Пипетка (P)</button></div>
+  <section id="pa-picker" hidden>
+    <select id="pa-mode" aria-label="Способ выбора"><option>Тон, насыщенность, яркость</option><option>RGB</option><option>Цветовой круг</option></select>
+    <div id="pa-plane"><canvas id="pa-map" width="180" height="180"></canvas><i></i></div>
+    <input id="pa-slider" type="range" min="0" max="360">
+    <div id="pa-rgb"></div>
+    <div class="pa-row"><button id="pa-old" title="Вернуть исходный цвет">Было</button><input id="pa-hex" maxlength="7" aria-label="HEX"><button id="pa-add">+ В палитру</button></div>
+    <label><input id="pa-auto" type="checkbox" checked> Добавлять цвет при закрытии</label>
+  </section>
+  <div id="palette" class="pa-grid"></div>
+  <div class="pa-row"><button id="pa-edit">Изменить</button><button id="pa-clear" hidden>Очистить</button><button id="pa-reset">Стандартная</button><button id="pa-library">Мои палитры</button></div>
+  <section id="pa-saved" hidden>
+    <div class="pa-row"><input id="pa-name" placeholder="Название" maxlength="48" aria-label="Название палитры"><button id="pa-save">Сохранить</button></div>
+    <select id="pa-list" aria-label="Сохранённые палитры"></select>
+    <div id="pa-preview" class="pa-grid"></div>
+    <div class="pa-row"><button id="pa-load">Загрузить</button><button id="pa-merge">Объединить</button><button id="pa-delete">Удалить</button></div>
+    <button id="pa-download">Скачать палитры JSON</button>
+  </section>
+  <output id="pa-note"></output>
+</dialog>
 <dialog id="saveModal" aria-labelledby="saveModalLabel">
     <div class="modal-dialog">
         <div class="modal-content bg-dark text-white">
