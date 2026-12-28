@@ -1,5 +1,5 @@
 "use strict";
-const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.1.0"});
+const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.2.0"});
 
 // One closure per component.
 function createAnimateEditor(root, host, config, emit = () => {}) {
@@ -110,8 +110,194 @@ function encodingError() {
 }
 
 // Commit one stroke or background change as one undoable edit.
+const layerList = field("layer-list");
+const defaultLayer = name => ({name,visible:true,locked:false,opacity:100,blend:"source-over"});
+const stack = () => project.layers ?? [defaultLayer("Слой 1")];
+const cells = frame => frame.cells ?? Array(stack().length).fill(null);
+let surfaces = [], dragLayer = null;
+const ink = () => project.layers ? surfaces[project.activeLayer].getContext("2d") : drawCtx;
+
+function surface() {
+    const canvas = document.createElement("canvas");
+    canvas.width = drawCanvas.width;
+    canvas.height = drawCanvas.height;
+    return canvas;
+}
+
+async function cellImage(url) {
+    if (!url) return null;
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return image;
+}
+
+function composite(ctx,layers,images) {
+    ctx.save();
+    ctx.clearRect(0,0,ctx.canvas.width,ctx.canvas.height);
+    layers.forEach((layer,i) => {
+        if (!layer.visible || !images[i]) return;
+        ctx.globalAlpha = layer.opacity / 100;
+        ctx.globalCompositeOperation = layer.blend;
+        ctx.drawImage(images[i],0,0);
+    });
+    ctx.restore();
+}
+
+async function prepareLayers(frame,generation) {
+    const images = await Promise.all(cells(frame).map(cellImage));
+    if (generation !== frameLoadGeneration || playing || frame !== project.current) return false;
+    const active = surface();
+    const index = project.activeLayer;
+    if (images[index]) active.getContext("2d").drawImage(images[index],0,0);
+    images[index] = active;
+    surfaces = images;
+    composite(drawCtx,stack(),images);
+    displayedImage = frame.image;
+    return true;
+}
+
+async function layerAction(action,index=project.activeLayer,value) {
+    if (!editable() || !project.complete) {
+        renderLayers();
+        return;
+    }
+    stopDrawing();
+    const layers = stack().slice();
+    const current = layers[index];
+    if (["add","before","copy"].includes(action) && layers.length >= 16) return;
+    if (action === "delete" && (layers.length === 1 || current.locked)) return;
+    if (action === "merge" && (!index || current.locked || layers[index-1].locked ||
+        !current.visible || !layers[index-1].visible)) return;
+    if (action === "select") {
+        project.activeLayer = index;
+        displayedImage = null;
+        return showCurrent();
+    }
+    busy(true,"Обновление слоёв…");
+    try {
+        let active = index;
+        const old = layers.slice();
+        const order = layers.map((_,i)=>i);
+        if (action === "set") layers[index] = {...current,...value};
+        if (action === "move") {
+            layers.splice(value,0,...layers.splice(index,1));
+            order.splice(value,0,...order.splice(index,1));
+            active = value;
+        }
+        if (["copy","before","add"].includes(action)) {
+            active = index + Number(action !== "before");
+            layers.splice(active,0,action === "copy"
+                ? {...current,name:current.name.slice(0,50)+" (копия)"}
+                : defaultLayer("Слой "+(layers.length+1)));
+            order.splice(active,0,action === "copy" ? index : -1);
+        }
+        if (action === "delete" || action === "merge") {
+            layers.splice(index,1);
+            order.splice(index,1);
+            active = Math.max(0,index-1);
+            if (action === "merge") layers[active] = defaultLayer(layers[active].name);
+        }
+        let bytes = 0;
+        const rows = [], images = [], output = surface();
+        const ctx = output.getContext("2d");
+        const redraw = !["add","before"].includes(action) &&
+            (action !== "set" || !("name" in value || "locked" in value));
+        for (const frame of project.ordered()) {
+            const prior = project.layers ? cells(frame) : [await PpaaaaaFormat.toDataURL(await frame.image.src)];
+            const row = order.map(i=>prior[i] ?? null);
+            if (action === "merge" && (prior[index] || prior[index-1])) {
+                composite(ctx,old.slice(index-1,index+1),
+                    await Promise.all(prior.slice(index-1,index+1).map(cellImage)));
+                row[active] = output.toDataURL();
+            }
+            bytes += row.reduce((sum,url)=>sum+(url?.length ?? 0),0);
+            if (bytes > PpaaaaaFormat.LIMITS.frame) {
+                busy(false,"Слои занимают больше 32 МиБ");
+                return;
+            }
+            rows.push(row);
+            if (redraw) {
+                composite(ctx,layers,await Promise.all(row.map(cellImage)));
+                images.push(Promise.resolve(await AnimateFXFrames.encode(output)));
+            }
+        }
+        project.setLayers(layers,active,rows,redraw ? images : null);
+        displayedImage = null;
+        markChanged();
+        await showCurrent();
+        busy(false);
+    } catch (error) {
+        busy(false,"Не удалось обновить слои");
+        encodingError();
+    }
+}
+
+function renderLayers() {
+    const layers = stack(), active = project.activeLayer, layer = layers[active];
+    field("layer-delete").disabled = layers.length === 1 || layer.locked;
+    field("layer-merge").disabled = !active || layer.locked || layers[active-1].locked ||
+        !layer.visible || !layers[active-1].visible;
+    field("layer-copy").disabled = field("layer-add").disabled = layers.length >= 16;
+    const scrollTop = layerList.scrollTop;
+    layerList.replaceChildren();
+    layers.forEach((item,i) => {
+        const row = document.createElement("div");
+        row.className = "layer-row"+(active === i ? " active" : "");
+        row.innerHTML = '<button type="button" draggable="true" title="Выбрать или перетащить слой">⠿ '+(i+1)+'</button>'+
+            '<input type="text" maxlength="60" aria-label="Название слоя">'+
+            '<label><input type="checkbox">Виден</label><label><input type="checkbox">Замок</label>'+
+            '<input type="range" min="0" max="100" aria-label="Непрозрачность"><output></output>'+
+            '<select aria-label="Наложение"></select>';
+        const [handle,name,visible,locked,opacity,output,blend] = row.querySelectorAll("button,input,output,select");
+        name.value = item.name;
+        visible.checked = item.visible;
+        locked.checked = item.locked;
+        opacity.value = item.opacity;
+        opacity.oninput = () => output.textContent = opacity.value+"%";
+        opacity.oninput();
+        ["Обычный","Умножение","Экран","Перекрытие","Затемнение","Осветление","Разница","Добавление"]
+            .forEach((label,j)=>blend.add(new Option(label,PpaaaaaFormat.blends[j])));
+        blend.value = item.blend;
+        const set = patch => layerAction("set",i,patch);
+        name.onchange = () => set({name:name.value.trim() || item.name});
+        visible.onchange = () => set({visible:visible.checked});
+        locked.onchange = () => set({locked:locked.checked});
+        opacity.onchange = () => set({opacity:Number(opacity.value)});
+        blend.onchange = () => set({blend:blend.value});
+        row.onclick = e => {
+            if (e.target === row || e.target === handle) layerAction("select",i);
+        };
+        handle.ondragstart = e => { dragLayer = i; e.dataTransfer.setData("text/plain",String(i)); };
+        handle.ondragend = () => { dragLayer = null; };
+        row.ondragover = e => e.preventDefault();
+        row.ondrop = e => {
+            e.preventDefault();
+            if (dragLayer !== null && dragLayer !== i) layerAction("move",dragLayer,i);
+            dragLayer = null;
+        };
+        layerList.prepend(row);
+        if (i === active) handle.setAttribute("aria-pressed","true");
+    });
+    layerList.scrollTop = scrollTop;
+    const selected = layerList.querySelector(".active");
+    const top = selected.offsetTop - layerList.offsetTop;
+    if (top < layerList.scrollTop) layerList.scrollTop = top;
+    else if (top + selected.offsetHeight > layerList.scrollTop + layerList.clientHeight)
+        layerList.scrollTop = top + selected.offsetHeight - layerList.clientHeight;
+}
+for (const action of ["add","copy","delete","merge"]) field("layer-"+action).onclick = () => layerAction(action);
+field("layer-undo").onclick = () => undo();
+field("layer-redo").onclick = () => undo(true);
+
 function saveCurrentFrame(background = currentBg()) {
-    project.draw(AnimateFXFrames.encode(drawCanvas), background);
+    let row;
+    if (project.layers) {
+        row = cells(project.current).slice();
+        row[project.activeLayer] = ink().canvas.toDataURL();
+        composite(drawCtx,stack(),surfaces);
+    }
+    project.draw(AnimateFXFrames.encode(drawCanvas), background,row);
     project.watchEncoding(encodingError);
     displayedImage = project.current.image;
     markChanged();
@@ -433,6 +619,7 @@ function syncTimelineFocus() {
 }
 
 function updateFramesUI() {
+    renderLayers();
     renderWindow(project.index);
     if (lanes.dataset.count!==String(project.length)) drawSound();
     else updateTime();
@@ -519,8 +706,14 @@ async function drawOnionSkin() {
     // Рисуем кадры из истории с нужной прозрачностью
     for (const [i, frame] of project.onion.entries()) {
         if (generation !== onionGeneration) return;
-        await cache.ensure(frame.image.src, () => generation === onionGeneration).catch(() => {});
-        const img = cache.get(frame.image.src);
+        let img;
+        if (project.layers) {
+            if (!stack()[project.activeLayer].visible) break;
+            img = await cellImage(cells(frame)[project.activeLayer]);
+        } else {
+            await cache.ensure(frame.image.src, () => generation === onionGeneration).catch(() => {});
+            img = cache.get(frame.image.src);
+        }
         if (!img) continue;
         if (generation !== onionGeneration) return;
         if (i === 0) bgCtx.globalAlpha = 0.5;      // слой 0 (50%)
@@ -541,6 +734,8 @@ async function loadCurrentFrame() {
     if (displayedImage === frame.image) return true;
     let img;
     try {
+        if (project.layers) return await prepareLayers(frame,generation);
+        surfaces = [];
         const valid = await project.decode(frame.frameId, async src => {
             await cache.ensure(src, () => generation === frameLoadGeneration);
             return true;
@@ -595,35 +790,38 @@ function startDrawing(e) {
     drawCanvas.focus({preventScroll:true});
     if (!editable()) return;
     if (sampling) return sampleCanvas(e);
+    const layer = stack()[project.activeLayer];
+    if (layer.locked || !layer.visible) return;
     drawing = true;
     cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
     const coords = getCanvasCoords(e);
     if (currentTool === 'eraser') {
-        drawCtx.globalCompositeOperation = 'destination-out';
+        ink().globalCompositeOperation = 'destination-out';
     } else {
-        drawCtx.globalCompositeOperation = 'source-over';
-        drawCtx.strokeStyle = currentColor;
+        ink().globalCompositeOperation = 'source-over';
+        ink().strokeStyle = currentColor;
     }
-    drawCtx.lineWidth = brushSize;
-    drawCtx.lineCap = 'round';
-    drawCtx.beginPath();
-    drawCtx.moveTo(coords.x, coords.y);
+    ink().lineWidth = brushSize;
+    ink().lineCap = 'round';
+    ink().beginPath();
+    ink().moveTo(coords.x, coords.y);
 }
 
 function draw(e) {
     if (!drawing) return;
     const coords = getCanvasCoords(e);
-    drawCtx.lineTo(coords.x, coords.y);
-    drawCtx.stroke();
-    drawCtx.beginPath();
-    drawCtx.moveTo(coords.x, coords.y);
+    ink().lineTo(coords.x, coords.y);
+    ink().stroke();
+    if (project.layers) composite(drawCtx,stack(),surfaces);
+    ink().beginPath();
+    ink().moveTo(coords.x, coords.y);
 }
 
 function stopDrawing() {
     if (drawing) {
         drawing = false;
-        drawCtx.closePath();
-        drawCtx.globalCompositeOperation = 'source-over';
+        ink().closePath();
+        ink().globalCompositeOperation = 'source-over';
         saveCurrentFrame();
         loader?.pump();
         if (lastMouseCoords) {
@@ -665,6 +863,14 @@ drawCanvas.addEventListener('mouseout', () => {
 
 // ========== Управление кадрами ==========
 
+field("duplicate-frame").onclick = () => {
+    if (!editable() || project.length >= config.limits.maxFrames) return;
+    stopDrawing();
+    project.duplicate();
+    markChanged();
+    showCurrent();
+};
+
 addFrameBtn.addEventListener('click', async (e) => {
     if (playing || fileBusy || !initialized) return;
     if (project.length >= config.limits.maxFrames) {
@@ -676,6 +882,10 @@ addFrameBtn.addEventListener('click', async (e) => {
     ++frameLoadGeneration;
     drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
     project.insert(AnimateFXFrames.encode(drawCanvas), e.ctrlKey);
+    if (project.layers) {
+        surfaces = cells(project.current);
+        surfaces[project.activeLayer] = surface();
+    }
     cache.remember(project.current.image.src, drawCanvas);
     project.watchEncoding(encodingError);
     displayedImage = project.current.image;
@@ -785,8 +995,8 @@ function stopPreview() {
     clearInterval(playInterval);
     playInterval = null;
     // Возвращаем обычный режим: загружаем текущий кадр и шелуху
-    loadCurrentFrame();
-    drawOnionSkin();
+    if (project.layers) displayedImage = null;
+    showCurrent();
 }
 
 // ========== Инструменты и цвета ==========
@@ -1426,7 +1636,7 @@ bgToggleBtn.addEventListener('click', async () => {
     if (!editable()) return;
     stopDrawing();
     const oldBg = currentBg();
-    recolorInk(contrastColor(oldBg), oldBg);
+    if (!project.layers) recolorInk(contrastColor(oldBg), oldBg);
     saveCurrentFrame(contrastColor(oldBg));
     await drawOnionSkin();
 });
@@ -1516,12 +1726,18 @@ async function toggleFullscreen() {
 
 root.addEventListener("keydown", handleShortcut);
 function handleShortcut(e) {
-    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey ||
+    if (e.defaultPrevented || e.isComposing || (e.ctrlKey && !(e.shiftKey && e.code === 'KeyA')) || e.metaKey || e.altKey ||
         drawing || host.inert || !host.getClientRects().length ||
         root.querySelector("dialog[open]")) return;
     if (e.composedPath().some(node => node.isContentEditable ||
         node.matches?.("input,textarea,select,dialog,[role=textbox],[role=combobox]"))) return;
 
+    if (e.shiftKey && ["KeyA","Delete"].includes(e.code)) {
+        e.preventDefault();
+        layerAction(e.code === "Delete" ? "delete" : e.ctrlKey ? "before" : "add");
+        return;
+    }
+    if (e.code === "KeyY") { e.preventDefault(); undo(true); return; }
     if (!e.shiftKey) navigateFrames(e);
     if (e.defaultPrevented || !editable()) return;
     if (e.shiftKey &&
@@ -1601,10 +1817,12 @@ function handleShortcut(e) {
     }
 }
 
-function undo() {
+function undo(redo=false) {
+    if (playing || fileBusy) return;
     stopDrawing();
     if (wanted !== null) selectPending(null);
-    if (!project.undo()) return;
+    if (!project.undo(redo)) return;
+    displayedImage = null;
     markChanged();
     showCurrent();
 }
@@ -2161,7 +2379,8 @@ function setMetadata(m) {
     field('modal-description').value = m.description;
 }
 function metadata() {
-    return {...(sound.clips.length ? {sound} : {}),title:field('modal-title').value.trim(), description:field('modal-description').value.trim(),
+    return {...(project.layers ? {layers:{stack:project.layers,rows:project.ordered().map(cells)}} : {}),
+        ...(sound.clips.length ? {sound} : {}),title:field('modal-title').value.trim(), description:field('modal-description').value.trim(),
         tags:readTags(),
         fps:Number(field('modal-fps').value), width:drawCanvas.width,height:drawCanvas.height,
         frame_backgrounds:project.ordered().map(frame => frame.background)};
@@ -2278,6 +2497,7 @@ function configure() {
 
 async function restoreState({images,meta,index,records,source}, signal, prepared) {
     await prepared.ensure(images[index], () => !signal.aborted);
+    if (meta.layers) await PpaaaaaFormat.validateLayers(meta.layers,{...meta,frame_count:images.length});
     const first = prepared.get(images[index]);
     signal.throwIfAborted();
     if (!first || first.width !== meta.width || first.height !== meta.height) throw fault("INVALID_SOURCE");
@@ -2315,7 +2535,7 @@ function replaceState(images, meta, index, prepared, options) {
     ++frameLoadGeneration;
     ++thumbGeneration;
     resizeCanvases(meta.width, meta.height);
-    project.reset(images, meta.frame_backgrounds, index, options);
+    project.reset(images, meta.frame_backgrounds, index, {...options,layers:meta.layers});
     displayedImage = project.current.image;
     lastMouseCoords = null;
     setMetadata(meta);
@@ -2327,6 +2547,10 @@ function replaceState(images, meta, index, prepared, options) {
     selected=sound.clips.length-1;
     renderSound();
     drawCtx.drawImage(image, 0, 0, meta.width, meta.height);
+    if (project.layers) {
+        displayedImage = null;
+        loadCurrentFrame();
+    }
     drawOnionSkin();
     updateFramesUI();
 }
@@ -2447,6 +2671,8 @@ async function publish() {
         drafts.checkpoint(true);
         const frameCount = sent.images.length;
         emit("publish-start", {frameCount});
+        if (sent.meta.layers && new Blob([JSON.stringify(sent.meta.layers)]).size > PpaaaaaFormat.LIMITS.frame)
+            throw fault("LIMIT_EXCEEDED");
         const blobs = await AnimateFXData.waitFor(Promise.all(sent.images), signal);
         let total = 0;
         for (const blob of blobs) {

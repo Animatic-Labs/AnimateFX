@@ -97,6 +97,16 @@ const AnimateFXTemplate = (() => {
                 </div>
 
                 <section id="timeline">
+                <div id="layer-tools" class="sound-tools">
+                    <button type="button" id="layer-add">+ Слой</button>
+                    <button type="button" id="layer-copy">Дублировать слой</button>
+                    <button type="button" id="layer-merge">Объединить с нижним</button>
+                    <button type="button" id="layer-delete">Удалить слой</button>
+                    <button type="button" id="duplicate-frame">Дублировать кадр</button>
+                    <button type="button" id="layer-undo">Отменить</button>
+                    <button type="button" id="layer-redo">Повторить</button>
+                </div>
+                <div id="layer-list" aria-label="Слои"></div>
                 <div class="sound-tools">
                     <label>FPS <input type="number" id="modal-fps" value="10" min="1" max="30"></label>
                     <output id="timecode"></output>

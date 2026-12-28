@@ -21,6 +21,67 @@ class TestAssets(SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+def check_layers(page):
+    page.locator("#layer-add").click()
+    page.wait_for_function(
+        "editor.shadowRoot.querySelectorAll('.layer-row').length === 2"
+    )
+    page.wait_for_function(
+        "!editor.shadowRoot.getElementById('layer-add').closest('[inert]')"
+    )
+    canvas = page.locator("#draw-canvas")
+    canvas.scroll_into_view_if_needed()
+    box = canvas.bounding_box()
+    page.mouse.move(box["x"] + 50, box["y"] + 60)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 140, box["y"] + 60, steps=4)
+    page.mouse.up()
+    page.locator("#duplicate-frame").click()
+    assert page.evaluate("""async () => {
+        const blob = await editor.exportFile({metadata:{title:"Слои"}});
+        const {metadata:m} = await PpaaaaaFormat.importFile(blob);
+        const [a,b] = m.layers.rows;
+        return !!a[1] && a[0] === b[0] && a[1] === b[1];
+    }""")
+    page.locator("#eraser-tool").click()
+    canvas.scroll_into_view_if_needed()
+    box = canvas.bounding_box()
+    page.mouse.move(box["x"] + 50, box["y"] + 60)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 140, box["y"] + 60, steps=4)
+    page.mouse.up()
+    assert page.evaluate("""async () => {
+        const blob = await editor.exportFile({metadata:{title:"Слои"}});
+        const {metadata:m} = await PpaaaaaFormat.importFile(blob);
+        const [a,b] = m.layers.rows;
+        return a[0] === b[0] && a[1] !== b[1];
+    }""")
+    page.locator("#layer-copy").click()
+    page.wait_for_function(
+        "editor.shadowRoot.querySelectorAll('.layer-row').length === 3"
+    )
+    page.locator("#layer-undo").click()
+    assert page.locator(".layer-row").count() == 2
+    page.locator("#layer-redo").click()
+    assert page.locator(".layer-row").count() == 3
+    page.wait_for_timeout(300)
+    page.locator("#layer-merge").click()
+    page.wait_for_function(
+        "editor.shadowRoot.querySelectorAll('.layer-row').length === 2"
+    )
+    page.wait_for_function(
+        "!editor.shadowRoot.getElementById('layer-add').closest('[inert]')"
+    )
+    assert page.evaluate("""async () => {
+        const blob = await editor.exportFile({metadata:{title:"Слои"}});
+        const file = new File([blob],"test.ppaaaaa");
+        const {metadata:m} = await PpaaaaaFormat.importFile(file);
+        await editor.importFile(file,{discardChanges:true});
+        return m.layers.stack.length === 2 && m.layers.rows[0][0] &&
+            editor.shadowRoot.querySelectorAll(".layer-row").length === 2;
+    }""")
+
+
 def check_timeline(page):
     def layout():
         return page.evaluate("""() => {
@@ -132,6 +193,7 @@ def check(browser, url):
         if r.startswith(("http:", "https:")) and not r.endswith("favicon.png")
     ], local_requests
     check_timeline(page)
+    check_layers(page)
     assert not errors, errors
     page.close()
     print("OK", url)

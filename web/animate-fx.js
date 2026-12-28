@@ -57,7 +57,11 @@ const AnimateFXData = (() => {
                 typeof title !== "string" || title.length > 100) throw fault("INVALID_SOURCE");
             if (width > codec.LIMITS.width || height > codec.LIMITS.height ||
                 frameCount > limits.maxFrames || fps > limits.maxFps) throw fault("LIMIT_EXCEEDED");
-            meta = {width,height,fps,frame_count:frameCount,title,description,tags:structuredClone(tags),
+            const layers = input.getLayers ? await input.getLayers(signal) : input.metadata?.layers;
+            if (layers != null) {
+                await codec.validateLayers(layers,{width,height,frame_count:frameCount});
+            }
+            meta = {layers,width,height,fps,frame_count:frameCount,title,description,tags:structuredClone(tags),
                 frame_backgrounds:Array(frameCount).fill("#ffffff")};
             codec.validateMetadata({...meta, title:title.trim() || "Мульт",
                 format_version:codec.FORMAT_VERSION, editor:AFX_EDITOR}, AFX_EDITOR.version);
@@ -196,7 +200,7 @@ class AnimateFX extends HTMLElement {
     get ready() { return this.#ready; }
     get version() { return AFX_EDITOR.version; }
     get formatVersion() { return PpaaaaaFormat.FORMAT_VERSION; }
-    get apiVersion() { return "1.6"; }
+    get apiVersion() { return "1.7"; }
     get loadingMode() { return this.#config.loadingMode; }
     set loadingMode(v) { this.#set("loadingMode", v, ["complete","progressive"].includes(v), true); }
     get editable() { return this.ready && this.#engine.editable; }

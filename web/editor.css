@@ -450,3 +450,13 @@ canvas {
 }
 #pa [hidden] {display:none!important;}
 #pa #pa-auto {width:18px;min-height:18px;vertical-align:middle;}
+
+#layer-list {max-height:9rem;overflow:auto;}
+.layer-row {display:flex;align-items:center;gap:.4rem;padding:.2rem .4rem;min-width:max-content;border-left:3px solid transparent;}
+.layer-row.active {border-color:var(--bs-primary,#3976df);background:var(--bs-secondary-bg,#dde6f4);}
+.layer-row input[type=text] {width:9rem;}
+.layer-row input[type=range] {width:6rem;}
+.layer-row output {min-width:3rem;}
+.layer-row :is(input,select,button) {color:inherit;background-color:var(--bs-body-bg,white);border:1px solid var(--bs-border-color,#aaa);border-radius:.3rem;}
+.layer-row button {cursor:grab;}
+.layer-row label {display:flex;gap:.25rem;align-items:center;}
