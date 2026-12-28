@@ -151,21 +151,32 @@ const AnimateFXTemplate = (() => {
                     <form method="dialog"><button class="btn btn-secondary">Продолжить без восстановления</button></form>
                 </dialog>
 
-                <p><strong>Горячие клавиши</strong><br>
-                    X - поменять цвета местами<br>
-                    P - пипетка<br>
-                    C - копировать кадр<br>
-                    V - вставить кадр<br>
-                    Влево / вправо - выбрать кадр<br>
-                    Home / End - первый и последний кадр<br>
-                    Shift + влево / вправо - переместить кадр<br>
-                    Z - отмена предыдущего действия<br>
-                    Равно - увеличить размер карандаша<br>
-                    Минус - уменьшить размер карандаша<br>
-                    B - карандаш<br>
-                    E - ластик<br>
-                    F - переключение в полноэкранный режим
-                </p>
+                <section class="shortcuts">
+                    <strong>Горячие клавиши</strong>
+                    <strong>Рисование</strong>
+                    <div><kbd>B</kbd> / <kbd>E</kbd> - карандаш / ластик</div>
+                    <div><kbd>=</kbd> / <kbd>-</kbd> - толще / тоньше</div>
+                    <div><kbd>X</kbd> - поменять цвета местами</div>
+                    <div><kbd>P</kbd> / <kbd>Esc</kbd> - пипетка / выход из неё</div>
+                    <div><kbd>Z</kbd> / <kbd>Y</kbd> - отменить / повторить</div>
+                    <strong>Кадры</strong>
+                    <div><kbd>C</kbd> / <kbd>V</kbd> - копировать / вставить</div>
+                    <div><kbd>Влево</kbd> / <kbd>Вправо</kbd> - выбрать соседний</div>
+                    <div><kbd>Home</kbd> / <kbd>End</kbd> - первый / последний</div>
+                    <div><kbd>Shift</kbd>+<kbd>Влево</kbd> / <kbd>Вправо</kbd> - переместить</div>
+                    <div><kbd>Ctrl</kbd>+<kbd>Добавить кадр</kbd> - вставить перед текущим</div>
+                    <strong>Слои</strong>
+                    <div><kbd>Shift</kbd>+<kbd>A</kbd> - добавить выше</div>
+                    <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> - добавить ниже</div>
+                    <div><kbd>Shift</kbd>+<kbd>Delete</kbd> - удалить слой</div>
+                    <strong>Холст</strong>
+                    <div><kbd>F</kbd> - полноэкранный режим</div>
+                    <div>В полноэкранном режиме</div>
+                    <div><kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd> - изменить масштаб</div>
+                    <div><kbd>Ctrl</kbd>+<kbd>колёсико</kbd> - изменить масштаб</div>
+                    <div><kbd>Ctrl</kbd>+<kbd>0</kbd> - сбросить вид</div>
+                    <div><kbd>Пробел</kbd>+<kbd>ЛКМ</kbd> - тянуть холст</div>
+                </section>
             </div>
             <small class="afx-credit" id="afx-credit"></small>
         </div>
