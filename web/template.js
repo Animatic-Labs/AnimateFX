@@ -169,7 +169,7 @@ const AnimateFXTemplate = (() => {
                 <label for="modal-title" class="form-label text-white-50">Название</label>
                 <input type="text" class="form-control bg-dark text-white border-secondary" id="modal-title" placeholder="Введите название" maxlength="100" autofocus>
 
-                
+
 
                 <label for="modal-tags" class="form-label text-white-50 mt-2">Теги (ключевые слова, через запятую)</label>
                 <input type="text" class="form-control bg-dark text-white border-secondary" id="modal-tags" placeholder="например: смешной, котики">

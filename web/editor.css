@@ -280,7 +280,7 @@ canvas {
 :host(:fullscreen) .canvas-wrapper {
     height: 100%;
 }
-:host(:fullscreen) canvas {
+:host(:fullscreen) .canvas-wrapper canvas {
     height: 100%;
     width: auto;
     max-width: calc(100vw - 20px);
@@ -366,7 +366,7 @@ canvas {
 .sound-tools button:hover,#timeline-toggle:hover {border-color:#468adc;}
 #audio-scroll {overflow:auto; max-height:145px; margin-bottom:4px;}
 #lanes {position:relative; font:11px monospace; min-width:100%;}
-#lanes canvas {position:absolute; background:#246455; border-radius:4px; cursor:grab; touch-action:none;}
+#lanes canvas {position:absolute; height:36px; width:auto; max-width:none; border:0; background:#246455; border-radius:4px; cursor:grab; touch-action:none;}
 #lanes canvas.active {outline:2px solid #ffc857; outline-offset:-2px;}
 #lanes span {position:absolute; white-space:nowrap;}
 #lanes i {position:absolute; width:2px; height:100%; background:#ef5858; pointer-events:none;}

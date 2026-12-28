@@ -713,7 +713,7 @@ function startPreview() {
     if (project.length < 1 || fileBusy || playing || (!project.complete && !loader)) return;
     if (wanted !== null) selectPending(null);
     stopDrawing();
-    fps = Math.min(config.limits.maxFps, Math.max(1, Number(field('modal-fps').value) || 10));
+    fps = rate();
     speaker.pause();
     const offset=speaker.offset;
     speaker.prepare(sound,buffers,project.length/fps);
@@ -876,11 +876,12 @@ fullscreenButton.addEventListener("click", toggleFullscreen);
 const timelineToggle = field("timeline-toggle");
 timelineToggle.onclick = () => {
     timelineToggle.setAttribute("aria-expanded", String(timelineToggle.getAttribute("aria-expanded") !== "true"));
-    drawSound();
     renderWindow(project.index);
+    drawSound();
 };
 function updateFullscreen() {
     timelineToggle.setAttribute("aria-expanded", "false");
+    if (initialized) drawSound();
     const active = document.fullscreenElement === host;
     fullscreenButton.hidden = !document.fullscreenEnabled;
     fullscreenButton.title = active ? "Выйти из полноэкранного режима (F)" : "На весь экран (F)";
