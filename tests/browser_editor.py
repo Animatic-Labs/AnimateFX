@@ -45,8 +45,15 @@ def check_timeline(page):
     assert page.evaluate("""() => {
         const get = id => editor.shadowRoot.getElementById(id);
         const area = get("audio-scroll");
+        const canvas = get("draw-canvas").getBoundingClientRect();
+        const tools = editor.shadowRoot.querySelector(".toolbar");
+        const rows = [get("frames-strip"), area, tools];
         return area.scrollWidth > area.clientWidth &&
-            get("timeline").offsetWidth <= get("draw-canvas").offsetWidth;
+            tools.offsetWidth === 700 && rows.every(el => {
+                const rect = el.getBoundingClientRect();
+                return Math.abs(rect.left - canvas.left) < 1 &&
+                    Math.abs(rect.right - canvas.right) < 1;
+            });
     }""")
 
 

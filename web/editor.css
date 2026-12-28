@@ -10,7 +10,6 @@ canvas {
     border-radius: 8px;
     touch-action: none;
     max-width: 100%;
-    max-height: 60vh;
     width: auto;
     height: auto;
 }
@@ -199,7 +198,7 @@ canvas {
 }
 .editor-left {
     margin-right: 20px;
-    width: fit-content;
+    width: 700px;
 }
 .info-panel {
     background: var(--bs-tertiary-bg);
@@ -351,10 +350,14 @@ canvas {
 .afx.embedded .frames-strip {background:var(--bs-tertiary-bg);}
 #afx-fullscreen[aria-pressed=true] svg {transform:scale(.8);}
 
+:host(:not(:fullscreen)) .canvas-container,
+:host(:not(:fullscreen)) .canvas-wrapper,
+:host(:not(:fullscreen)) .canvas-wrapper canvas {
+    width:100%;
+}
 #timeline {
     contain:inline-size;
     width:100%;
-    max-width:min(var(--timeline-width, 700px), 100%);
     min-width:0;
     margin-inline:auto;
 }

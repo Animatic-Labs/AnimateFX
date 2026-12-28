@@ -328,9 +328,6 @@ const track = framesStrip.querySelector(".frame-track");
 const bindings = new WeakMap();
 let previousWidth = 0;
 const resizeTimeline = new ResizeObserver(() => {
-    if (connected && document.fullscreenElement !== host && drawCanvas.offsetWidth) {
-        field("timeline").style.setProperty("--timeline-width",drawCanvas.offsetWidth+"px");
-    }
     if (!connected) return;
     const index = wanted === null ? project.index : project.indexOf(wanted);
     const left = index * STEP - framesStrip.scrollLeft;
@@ -1857,7 +1854,7 @@ async function publish() {
         const encoded = await AnimateFXData.waitFor(project.encodedPlan(AnimateFXFrames.match, plan), signal);
         const result = await AnimateFXData.send(config.transport, sent.meta, encoded, signal, detail => {
             if (publication !== controller || signal.aborted) return;
-            setSaveProgress("PNG " + (detail.index + 1) + " / " + detail.total + " · " + detail.percent + "%");
+            setSaveProgress("Кадр " + (detail.index + 1) + " / " + detail.total + " · " + detail.percent + "%");
             emit("publish-progress", detail);
         }, baseRevision);
         signal.throwIfAborted();
@@ -1913,7 +1910,6 @@ function connect() {
     document.addEventListener("fullscreenchange", updateFullscreen);
     document.addEventListener("keydown", pageShortcut);
     resizeTimeline.observe(framesStrip);
-    resizeTimeline.observe(drawCanvas);
     loader?.resume();
     if (refreshOnConnect) {
         loadCurrentFrame().then(ok => { if (ok && connected) drawOnionSkin(); });
