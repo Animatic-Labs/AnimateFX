@@ -1,7 +1,9 @@
 """Run with Python, Playwright and TEST_BROWSER, without Django."""
 import os
+import wave
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from threading import Thread
 
@@ -9,6 +11,111 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
+
+
+class TestAssets(SimpleHTTPRequestHandler):
+    def end_headers(self):
+        # Repeated Shadow DOM mounts reuse the same static stylesheets.
+        if self.path.endswith(".css"):
+            self.send_header("Cache-Control", "private, max-age=300")
+        super().end_headers()
+
+
+def check_layers(page):
+    page.locator("#layer-add").click()
+    page.wait_for_function(
+        "editor.shadowRoot.querySelectorAll('.layer-row').length === 2"
+    )
+    page.wait_for_function(
+        "!editor.shadowRoot.getElementById('layer-add').closest('[inert]')"
+    )
+    canvas = page.locator("#draw-canvas")
+    canvas.scroll_into_view_if_needed()
+    box = canvas.bounding_box()
+    page.mouse.move(box["x"] + 50, box["y"] + 60)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 140, box["y"] + 60, steps=4)
+    page.mouse.up()
+    page.locator("#duplicate-frame").click()
+    assert page.evaluate("""async () => {
+        const blob = await editor.exportFile({metadata:{title:"Слои"}});
+        const {metadata:m} = await PpaaaaaFormat.importFile(blob);
+        const [a,b] = m.layers.rows;
+        return !!a[1] && a[0] === b[0] && a[1] === b[1];
+    }""")
+    page.locator("#eraser-tool").click()
+    canvas.scroll_into_view_if_needed()
+    box = canvas.bounding_box()
+    page.mouse.move(box["x"] + 50, box["y"] + 60)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 140, box["y"] + 60, steps=4)
+    page.mouse.up()
+    assert page.evaluate("""async () => {
+        const blob = await editor.exportFile({metadata:{title:"Слои"}});
+        const {metadata:m} = await PpaaaaaFormat.importFile(blob);
+        const [a,b] = m.layers.rows;
+        return a[0] === b[0] && a[1] !== b[1];
+    }""")
+    page.locator("#layer-copy").click()
+    page.wait_for_function(
+        "editor.shadowRoot.querySelectorAll('.layer-row').length === 3"
+    )
+    page.locator("#layer-undo").click()
+    assert page.locator(".layer-row").count() == 2
+    page.locator("#layer-redo").click()
+    assert page.locator(".layer-row").count() == 3
+    page.wait_for_timeout(300)
+    page.locator("#layer-merge").click()
+    page.wait_for_function(
+        "editor.shadowRoot.querySelectorAll('.layer-row').length === 2"
+    )
+    page.wait_for_function(
+        "!editor.shadowRoot.getElementById('layer-add').closest('[inert]')"
+    )
+    assert page.evaluate("""async () => {
+        const blob = await editor.exportFile({metadata:{title:"Слои"}});
+        const file = new File([blob],"test.ppaaaaa");
+        const {metadata:m} = await PpaaaaaFormat.importFile(file);
+        await editor.importFile(file,{discardChanges:true});
+        return m.layers.stack.length === 2 && m.layers.rows[0][0] &&
+            editor.shadowRoot.querySelectorAll(".layer-row").length === 2;
+    }""")
+
+
+def check_timeline(page):
+    def layout():
+        return page.evaluate("""() => {
+            const root = editor.shadowRoot;
+            const rect = s => root.querySelector(s).getBoundingClientRect();
+            const right = rect(".col");
+            return [rect(".editor-left").width, right.x, right.y];
+        }""")
+
+    before = layout()
+    data = BytesIO()
+    with wave.open(data, "wb") as stream:
+        stream.setparams((1, 2, 8000, 0, "NONE", ""))
+        stream.writeframes(bytes(480000))
+    page.locator("#sound-file").set_input_files({
+        "name": "long.wav",
+        "mimeType": "audio/wav",
+        "buffer": data.getvalue(),
+    })
+    page.locator("#lanes canvas").first.wait_for()
+    assert layout() == before
+    assert page.evaluate("""() => {
+        const get = id => editor.shadowRoot.getElementById(id);
+        const area = get("audio-scroll");
+        const canvas = get("draw-canvas").getBoundingClientRect();
+        const tools = editor.shadowRoot.querySelector(".toolbar");
+        const rows = [get("frames-strip"), area, tools];
+        return area.scrollWidth > area.clientWidth &&
+            tools.offsetWidth === 700 && rows.every(el => {
+                const rect = el.getBoundingClientRect();
+                return Math.abs(rect.left - canvas.left) < 1 &&
+                    Math.abs(rect.right - canvas.right) < 1;
+            });
+    }""")
 
 
 def check(browser, url):
@@ -85,12 +192,15 @@ def check(browser, url):
         r for r in local_requests
         if r.startswith(("http:", "https:")) and not r.endswith("favicon.png")
     ], local_requests
+    check_timeline(page)
+    check_layers(page)
+    assert not errors, errors
     page.close()
     print("OK", url)
 
 
 if __name__ == "__main__":
-    handler = partial(SimpleHTTPRequestHandler, directory=str(WEB))
+    handler = partial(TestAssets, directory=str(WEB))
     with sync_playwright() as pw, ThreadingHTTPServer(
         ("127.0.0.1", 0), handler
     ) as server:

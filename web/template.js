@@ -78,26 +78,58 @@ const AnimateFXTemplate = (() => {
                         </button>
                     </div>
 
-                    <!-- Цвет -->
-                    <div class="tool-group">
-                        <!-- "Чернила": контрастный к фону кадра цвет - белый на
-                             чёрном, чёрный на белом; editor.js меняет его вместе с фоном -->
-                        <button type="button" class="color-btn ink-color active" data-color="#000000" style="background: #000000;" title="Чёрный"></button>
-                        <button type="button" class="color-btn red" data-color="#ff0000" title="Красный"></button>
-                    </div>
-
-                    <div id="palette" class="tool-group" hidden></div>
+                    <button id="pa-open" class="tool-btn" type="button" aria-haspopup="dialog" title="Палитра" aria-label="Палитра">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <path fill="none" stroke="currentColor" stroke-width="1.8" d="M12 2a10 10 0 1 0 0 20c3 0 3-2 2-4s0-3 2-3h2c7 0 4-13-6-13Z"/>
+                            <circle cx="6.5" cy="12" r="1.5"/><circle cx="9" cy="7.5" r="1.5"/><circle cx="14" cy="6.7" r="1.5"/><circle cx="18" cy="10" r="1.5"/>
+                        </svg>
+                    </button>
+                    <button id="pa-colors" class="tool-btn" type="button" aria-label="Поменять цвета местами (X)"><i></i><i></i></button>
+                    <button type="button" class="tool-btn" id="timeline-toggle" aria-expanded="false" aria-controls="timeline" title="Кадры и звук" aria-label="Кадры и звук">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                            <rect x="2" y="3" width="20" height="18" rx="2"/><path d="M7 3v18M17 3v18M2 9h5m10 0h5M2 15h5m10 0h5M7 12h10"/>
+                        </svg>
+                    </button>
+                    <button type="button" id="view-scale" title="Сбросить вид (Ctrl+0)">100%</button>
                     <button type="button" class="tool-btn ms-auto" id="afx-fullscreen" hidden>
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                              stroke-width="2" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
                     </button>
                 </div>
 
-                <!-- Полоса кадров (миниатюры) -->
+                <section id="timeline">
+                <div id="layer-tools" class="sound-tools">
+                    <button type="button" id="layer-add">+ Слой</button>
+                    <button type="button" id="layer-copy">Дублировать слой</button>
+                    <button type="button" id="layer-merge">Объединить с нижним</button>
+                    <button type="button" id="layer-delete">Удалить слой</button>
+                    <button type="button" id="duplicate-frame">Дублировать кадр</button>
+                    <button type="button" id="layer-undo">Отменить</button>
+                    <button type="button" id="layer-redo">Повторить</button>
+                </div>
+                <div id="layer-list" aria-label="Слои"></div>
+                <div class="sound-tools">
+                    <label>FPS <input type="number" id="modal-fps" value="10" min="1" max="30"></label>
+                    <output id="timecode"></output>
+                    <button id="add-sound" type="button">+ Звук</button>
+                    <input type="file" id="sound-file" hidden accept=".mp3,.wav,.ogg,.m4a,.webm">
+                    <button id="record" type="button">Микрофон</button>
+                    <select id="sound-mode" aria-label="Повтор звука">
+                        <option value="loop">Вместе с мультом</option>
+                        <option value="music">Независимо</option>
+                        <option value="once">Один раз</option>
+                    </select>
+                    <button type="button" id="sound-undo" title="Отменить монтаж звука">↶</button>
+                    <button type="button" id="sound-redo" title="Повторить монтаж звука">↷</button>
+                    <button type="button" id="video-export">WebM</button>
+                </div>
                 <div class="frames-strip" id="frames-strip" tabindex="0" role="listbox"
                      aria-label="Кадры" aria-orientation="horizontal">
                     <div class="frame-track" role="presentation"></div>
                 </div>
+                <div id="audio-scroll"><div id="lanes"></div></div>
+                <div id="clip-tools" class="sound-tools"></div>
+                </section>
                 <p id="file-status" role="status" class="small"></p>
             </div>
         </div>
@@ -119,19 +151,32 @@ const AnimateFXTemplate = (() => {
                     <form method="dialog"><button class="btn btn-secondary">Продолжить без восстановления</button></form>
                 </dialog>
 
-                <p><strong>Горячие клавиши</strong><br>
-                    C - копировать кадр<br>
-                    V - вставить кадр<br>
-                    Влево / вправо - выбрать кадр<br>
-                    Home / End - первый и последний кадр<br>
-                    Shift + влево / вправо - переместить кадр<br>
-                    Z - отмена предыдущего действия<br>
-                    Равно - увеличить размер карандаша<br>
-                    Минус - уменьшить размер карандаша<br>
-                    B - карандаш<br>
-                    E - ластик<br>
-                    F - переключение в полноэкранный режим
-                </p>
+                <section class="shortcuts">
+                    <strong>Горячие клавиши</strong>
+                    <strong>Рисование</strong>
+                    <div><kbd>B</kbd> / <kbd>E</kbd> - карандаш / ластик</div>
+                    <div><kbd>=</kbd> / <kbd>-</kbd> - толще / тоньше</div>
+                    <div><kbd>X</kbd> - поменять цвета местами</div>
+                    <div><kbd>P</kbd> / <kbd>Esc</kbd> - пипетка / выход из неё</div>
+                    <div><kbd>Z</kbd> / <kbd>Y</kbd> - отменить / повторить</div>
+                    <strong>Кадры</strong>
+                    <div><kbd>C</kbd> / <kbd>V</kbd> - копировать / вставить</div>
+                    <div><kbd>Влево</kbd> / <kbd>Вправо</kbd> - выбрать соседний</div>
+                    <div><kbd>Home</kbd> / <kbd>End</kbd> - первый / последний</div>
+                    <div><kbd>Shift</kbd>+<kbd>Влево</kbd> / <kbd>Вправо</kbd> - переместить</div>
+                    <div><kbd>Ctrl</kbd>+<kbd>Добавить кадр</kbd> - вставить перед текущим</div>
+                    <strong>Слои</strong>
+                    <div><kbd>Shift</kbd>+<kbd>A</kbd> - добавить выше</div>
+                    <div><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> - добавить ниже</div>
+                    <div><kbd>Shift</kbd>+<kbd>Delete</kbd> - удалить слой</div>
+                    <strong>Холст</strong>
+                    <div><kbd>F</kbd> - полноэкранный режим</div>
+                    <div>В полноэкранном режиме</div>
+                    <div><kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd> - изменить масштаб</div>
+                    <div><kbd>Ctrl</kbd>+<kbd>колёсико</kbd> - изменить масштаб</div>
+                    <div><kbd>Ctrl</kbd>+<kbd>0</kbd> - сбросить вид</div>
+                    <div><kbd>Пробел</kbd>+<kbd>ЛКМ</kbd> - тянуть холст</div>
+                </section>
             </div>
             <small class="afx-credit" id="afx-credit"></small>
         </div>
@@ -139,6 +184,46 @@ const AnimateFXTemplate = (() => {
 </div>
 
 <!-- Модальное окно сохранения (тёмная тема) -->
+
+<dialog id="pa" aria-label="Палитра">
+  <div class="pa-row"><strong>Палитра</strong><button id="pa-close">Готово</button></div>
+  <div class="pa-row"><button id="pa-line">Основной</button><button id="pa-swap" title="Поменять цвета местами">⇄</button><button id="pa-fill">Второй</button></div>
+  <div class="pa-row"><button class="color-btn ink-color" data-color="#000000"></button><button id="pa-mix">Подобрать цвет</button><button id="pa-pick">Пипетка (P)</button></div>
+  <section id="pa-picker" hidden>
+    <select id="pa-mode" aria-label="Способ выбора"><option>Тон, насыщенность, яркость</option><option>RGB</option><option>Цветовой круг</option></select>
+    <div id="pa-plane"><canvas id="pa-map" width="180" height="180"></canvas><i></i></div>
+    <input id="pa-slider" type="range" min="0" max="360">
+    <div id="pa-rgb"></div>
+    <div class="pa-row"><button id="pa-old" aria-label="Вернуть исходный цвет"></button><input id="pa-hex" maxlength="7" aria-label="HEX"><button id="pa-add">+ В палитру</button></div>
+    <div class="pa-row" id="pa-actions" hidden><button id="pa-remove">Удалить цвет</button><button id="pa-cancel">Отмена</button></div>
+    <label><input id="pa-auto" type="checkbox" checked> Добавлять цвет при закрытии</label>
+  </section>
+  <div id="palette" class="pa-grid"></div>
+  <div class="pa-row"><button id="pa-edit">Изменить</button><button id="pa-clear" hidden>Очистить</button><button id="pa-reset">Стандартная</button><button id="pa-library">Мои палитры</button></div>
+  <section id="pa-saved" hidden>
+    <div class="pa-row"><input id="pa-name" placeholder="Название" maxlength="48" aria-label="Название палитры"><button id="pa-save">Сохранить</button></div>
+    <select id="pa-list" aria-label="Сохранённые палитры"></select>
+    <div id="pa-preview" class="pa-grid"></div>
+    <div class="pa-row"><button id="pa-load">Загрузить</button><button id="pa-merge">Объединить</button><button id="pa-delete">Удалить</button></div>
+    <div class="pa-row">
+      <button id="pa-download">Скачать .bennisla</button>
+      <button id="pa-import">Импортировать</button>
+      <input id="pa-files" type="file" accept=".bennisla" multiple hidden>
+    </div>
+    <dialog id="pa-conflict" aria-labelledby="pa-question">
+      <form method="dialog">
+        <p id="pa-question"></p>
+        <div class="pa-row"><input id="pa-rename" maxlength="48" aria-label="Новое название" placeholder="Новое название"></div>
+        <div class="pa-row">
+          <button value="rename">Переименовать</button>
+          <button value="replace">Заменить</button>
+          <button value="skip" autofocus>Пропустить</button>
+        </div>
+      </form>
+    </dialog>
+  </section>
+  <output id="pa-note"></output>
+</dialog>
 <dialog id="saveModal" aria-labelledby="saveModalLabel">
     <div class="modal-dialog">
         <div class="modal-content bg-dark text-white">
@@ -150,8 +235,7 @@ const AnimateFXTemplate = (() => {
                 <label for="modal-title" class="form-label text-white-50">Название</label>
                 <input type="text" class="form-control bg-dark text-white border-secondary" id="modal-title" placeholder="Введите название" maxlength="100" autofocus>
 
-                <label for="modal-fps" class="form-label text-white-50 mt-2">FPS (кадров в секунду)</label>
-                <input type="number" class="form-control bg-dark text-white border-secondary" id="modal-fps" value="10" min="1" max="30">
+
 
                 <label for="modal-tags" class="form-label text-white-50 mt-2">Теги (ключевые слова, через запятую)</label>
                 <input type="text" class="form-control bg-dark text-white border-secondary" id="modal-tags" placeholder="например: смешной, котики">

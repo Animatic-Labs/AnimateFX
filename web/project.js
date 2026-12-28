@@ -10,6 +10,9 @@ class AnimateFXProject {
     #frames = new Map();
     #active = null;
     #recent = [];
+    #redo = [];
+    layers = null;
+    activeLayer = 0;
     #undo = [];
     #clipboard = null;
     #originals = new Map();
@@ -33,7 +36,7 @@ class AnimateFXProject {
         return Object.freeze({frameId:this.#nextFrame++, image, background, originalIndex:image.originalIndex, revision:0});
     }
 
-    reset(images, backgrounds, index, {editableOriginal = false, draft = false, saved} = {}) {
+    reset(images, backgrounds, index, {editableOriginal = false, draft = false, saved, layers} = {}) {
         if (!images.length || images.length !== backgrounds.length ||
             !Number.isInteger(index) || index < 0 || index >= images.length) {
             throw new RangeError("Invalid project");
@@ -56,8 +59,14 @@ class AnimateFXProject {
             const image = src ? restored.get(imageId) : Object.freeze({imageId:null,src:null,missing});
             return Object.freeze({frameId,image,background:backgrounds[i],revision:0});
         });
+        if (layers) records.forEach((f,i) => {
+            records[i] = Object.freeze({...f,cells:layers.rows[i]});
+        });
         this.#restore(records, records[index].frameId, []);
         this.#undo = [];
+        this.#redo = [];
+        this.layers = layers?.stack ?? null;
+        this.activeLayer = 0;
         this.#clipboard = null;
     }
 
@@ -72,7 +81,7 @@ class AnimateFXProject {
         const loaded = Object.freeze({...frame,image:this.#image(src,index),background,originalIndex:index});
         this.#frames.set(frame.frameId, loaded);
         // Undoing a local stroke must not discard an independently recovered PNG.
-        for (const state of this.#undo) {
+        for (const state of [...this.#undo,...this.#redo]) {
             const index = state.records.indexOf(frame);
             if (index >= 0) state.records[index] = loaded;
         }
@@ -89,13 +98,35 @@ class AnimateFXProject {
 
     #remember() {
         // Records and images are immutable, so undo retains references, not PNG copies.
-        this.#undo.push({records:this.ordered(), active:this.#active, recent:this.#recent});
+        this.#redo = [];
+        this.#undo.push(this.#state());
         if (this.#undo.length > 20) this.#undo.shift();
     }
 
-    undo() {
-        const previous = this.#undo.pop();
+    #state() {
+        return {records:this.ordered(), active:this.#active, recent:this.#recent,
+            layers:this.layers, activeLayer:this.activeLayer, clipboard:this.#clipboard};
+    }
+
+    setLayers(layers, active, rows, images) {
+        this.#remember();
+        this.layers = layers;
+        this.activeLayer = active;
+        this.#clipboard = null;
+        this.ordered().forEach((frame,i) => {
+            this.#reads.delete(frame.frameId);
+            this.#frames.set(frame.frameId,Object.freeze({...frame,cells:rows[i],
+                image:images ? this.#image(images[i]) : frame.image, revision:this.#nextRevision++}));
+        });
+    }
+
+    undo(redo = false) {
+        const previous = (redo ? this.#redo : this.#undo).pop();
         if (!previous) return false;
+        (redo ? this.#undo : this.#redo).push(this.#state());
+        if (previous.layers !== this.layers) this.#clipboard = previous.clipboard;
+        this.layers = previous.layers;
+        this.activeLayer = previous.activeLayer;
         this.#restore(previous.records, previous.active, previous.recent);
         return true;
     }
@@ -109,6 +140,15 @@ class AnimateFXProject {
         }
         this.#active = frameId;
         return true;
+    }
+
+    duplicate() {
+        this.#remember();
+        const {image,background,cells} = this.current;
+        const frame = Object.freeze({...this.#frame(image,background),cells});
+        this.#frames.set(frame.frameId,frame);
+        this.#order.splice(this.index+1,0,frame.frameId);
+        this.select(frame.frameId);
     }
 
     insert(src, before = false) {
@@ -142,16 +182,16 @@ class AnimateFXProject {
         return true;
     }
 
-    #change(image, background) {
+    #change(image, background, cells) {
         this.#remember();
         this.#reads.delete(this.#active);
         this.#frames.set(this.#active, Object.freeze({
-            ...this.current, image, background, revision:this.#nextRevision++
+            ...this.current, image, background, cells, revision:this.#nextRevision++
         }));
     }
 
-    draw(src, background = this.current.background) {
-        this.#change(this.#image(src), background);
+    draw(src, background = this.current.background, cells) {
+        this.#change(this.#image(src), background, cells);
     }
 
     // Capture the exact immutable revision, including copies that share the PNG.
@@ -175,7 +215,7 @@ class AnimateFXProject {
 
     paste() {
         if (!this.#clipboard) return false;
-        this.#change(this.#clipboard.image, this.#clipboard.background);
+        this.#change(this.#clipboard.image, this.#clipboard.background,this.#clipboard.cells);
         return true;
     }
 
