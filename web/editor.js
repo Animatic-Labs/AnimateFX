@@ -368,7 +368,7 @@ function updateCurrentThumbnail() {
     const {image, frameId} = project.current;
     cache.remember(image.src, drawCanvas);
     const thumb = thumbNodes.get(frameId);
-    if (thumb) bindSlot(thumb.parentElement, project.index);
+    if (thumb) bindSlot(thumb.parentElement, project.index, true);
 }
 
 // The last displayed frame stays selected while a requested frame is missing.
@@ -523,39 +523,69 @@ function createSlot() {
     const slot = document.createElement("div");
     slot.className = "frame-slot";
     slot.setAttribute("role", "option");
-    const img = document.createElement("img");
-    img.className = "frame-thumb";
-    img.draggable = false;
-    slot.append(img, document.createElement("span"));
+    slot.append(document.createElement("span"));
     return slot;
 }
 
-function bindSlot(slot, index) {
+function bindSlot(slot, index, fresh = false) {
     const frame = project.at(index);
-    const img = slot.firstElementChild;
-    const previous = bindings.get(img);
+    const layers = stack();
+    while (slot.childElementCount > layers.length + 1) slot.firstElementChild.remove();
+    while (slot.childElementCount <= layers.length) {
+        const node = document.createElement("img");
+        node.className = "frame-thumb";
+        node.draggable = false;
+        slot.prepend(node);
+    }
     const selected = frame === project.current;
     const failed = !frame.image.src && !!loader?.hasError(frame.image.missing);
-    if (!previous || previous.frame !== frame || previous.generation !== thumbGeneration) {
-        bindings.set(img, {frame, generation:thumbGeneration});
-        img.dataset.frameId = frame.frameId;
-        img.style.background = frame.background;
-        img.removeAttribute("src");
-        img.removeAttribute("data-image-id");
-        if (frame.image.src) {
-            img.removeAttribute("aria-disabled");
-            img.alt = img.title = "";
-            setThumb(img, frame.image);
-        } else {
-            img.setAttribute("aria-disabled", "true");
-            img.title = "Для восстановления кадра нужен исходник";
-            img.alt = failed ? "Ошибка" : "Нет кадра";
+    const row = project.layers && cells(frame);
+    layers.forEach((layer, i) => {
+        const node = slot.children[layers.length - i - 1];
+        if (node.dataset.index !== String(index) || node.dataset.layer !== String(i)) {
+            node.title = layer.name + " · Кадр " + index;
+            node.dataset.layer = i;
+            node.dataset.index = index;
         }
-    }
-    if (!frame.image.src && img.alt !== (failed ? "Ошибка" : "Нет кадра"))
-        img.alt = failed ? "Ошибка" : "Нет кадра";
-    if (img.dataset.index !== String(index)) {
-        img.dataset.index = index;
+        node.classList.toggle("current", selected && i === project.activeLayer);
+        const previous = bindings.get(node);
+        if (previous?.frame === frame && previous.layer === i &&
+            previous.generation === thumbGeneration && previous.failed === failed) return;
+        const binding = {frame, generation:thumbGeneration, layer:i, failed};
+        bindings.set(node, binding);
+        node.dataset.frameId = frame.frameId;
+        node.title = layer.name + " · Кадр " + index;
+        if (row && previous?.frame.cells?.[i] === row[i] && node.hasAttribute("src") &&
+            previous.layer === i && previous.generation === thumbGeneration) return;
+        node.removeAttribute("src");
+        node.removeAttribute("data-image-id");
+        node.removeAttribute("aria-disabled");
+        node.alt = "";
+        if (!frame.image.src) {
+            node.setAttribute("aria-disabled", "true");
+            node.alt = failed ? "Ошибка" : "Нет кадра";
+        } else if (!row) {
+            setThumb(node, frame.image);
+        } else if (fresh && i === project.activeLayer) {
+            makeThumbnail(ink().canvas).then(url => {
+                if (url && bindings.get(node) === binding) node.src = url;
+            });
+        } else if (row[i]) {
+            thumbQueue = thumbQueue.then(async () => {
+                const valid = () => bindings.get(node) === binding &&
+                    binding.generation === thumbGeneration && root.contains(node);
+                if (!valid()) return;
+                const image = await cellImage(row[i]);
+                if (!valid()) return;
+                const url = await makeThumbnail(image);
+                if (url && valid()) node.src = url;
+            }).catch(() => {
+                if (bindings.get(node) === binding) node.alt = "Ошибка";
+            });
+        }
+    });
+    const img = slot.firstElementChild;
+    if (slot.id !== "afx-frame-" + index) {
         slot.id = "afx-frame-" + index;
         slot.style.left = (index * STEP + 2) + "px";
         slot.lastElementChild.textContent = index;
@@ -565,7 +595,6 @@ function bindSlot(slot, index) {
     if (slot.getAttribute("aria-setsize") !== String(project.length))
         slot.setAttribute("aria-setsize", project.length);
     if (slot.getAttribute("aria-selected") !== String(selected)) {
-        img.classList.toggle("current", selected);
         slot.setAttribute("aria-selected", selected);
     }
     if (img.hasAttribute("aria-busy") !== (frame.frameId === wanted)) {
@@ -581,6 +610,7 @@ function renderWindow(reveal = null) {
     const width = Math.max(1, framesStrip.clientWidth);
     previousWidth = width;
     const extent = (count * STEP - 5) + "px";
+    track.style.height = stack().length * 41 + "px";
     if (track.style.width !== extent) track.style.width = extent;
     if (reveal !== null) {
         const left = reveal * STEP;
@@ -621,11 +651,17 @@ function syncTimelineFocus() {
 function updateFramesUI() {
     renderLayers();
     renderWindow(project.index);
+    const top = (stack().length - 1 - project.activeLayer) * 41;
+    if (framesStrip.clientHeight) {
+        if (top < framesStrip.scrollTop) framesStrip.scrollTop = top;
+        else if (top + 46 > framesStrip.scrollTop + framesStrip.clientHeight)
+            framesStrip.scrollTop = top + 46 - framesStrip.clientHeight;
+    }
     if (lanes.dataset.count!==String(project.length)) drawSound();
     else updateTime();
 }
 
-function chooseFrame(index) {
+function chooseFrame(index, layer = project.activeLayer) {
     if (playing || fileBusy || !initialized) return;
     stopDrawing();
     if (sound.clips.length && sound.mode !== "music" && project.at(index)) {
@@ -642,7 +678,12 @@ function chooseFrame(index) {
         return;
     }
     selectPending(null);
-    if (project.select(target.frameId)) showCurrent();
+    const changed = project.activeLayer !== layer;
+    if (changed) {
+        project.activeLayer = layer;
+        displayedImage = null;
+    }
+    if (project.select(target.frameId) || changed) showCurrent();
     else renderWindow(index);
 }
 
@@ -651,7 +692,8 @@ track.addEventListener("click", event => {
     const slot = event.target.closest(".frame-slot");
     if (!slot) return;
     framesStrip.focus({preventScroll:true});
-    chooseFrame(Number(slot.firstElementChild.dataset.index));
+    chooseFrame(Number(slot.firstElementChild.dataset.index),
+        Number(event.target.dataset.layer ?? project.activeLayer));
 });
 function navigateFrames(event) {
     if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || drawing) return;
@@ -775,14 +817,120 @@ async function initBlankProject() {
 
 // ========== Рисование (только на drawCanvas) ==========
 
+const wrapper = drawCanvas.parentElement;
+const viewport = wrapper.parentElement;
+const scaleButton = field("view-scale");
+const fullView = () => document.fullscreenElement === host;
+const touches = new Map();
+let view = new DOMMatrix();
+let spaceHeld = false, pan = null, pinching = false;
+const zoom = () => Math.hypot(view.a, view.b);
+
+function paintView() {
+    wrapper.style.transform = view.isIdentity ? "" : view.toString();
+    scaleButton.textContent = Math.round(100 * zoom()) + "%";
+    cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
+}
+
+function resetView() {
+    view = new DOMMatrix();
+    pan = null;
+    spaceHeld = false;
+    touches.clear();
+    pinching = false;
+    paintView();
+}
+scaleButton.onclick = resetView;
+
+function relativePoint(e) {
+    const rect = viewport.getBoundingClientRect();
+    return new DOMPoint(e.clientX - rect.left - rect.width / 2,
+        e.clientY - rect.top - rect.height / 2);
+}
+
+function changeView(scale, from = new DOMPoint(), to = from, degrees = 0) {
+    const factor = Math.min(16, Math.max(1, scale)) / zoom();
+    view = new DOMMatrix().translate(to.x, to.y).rotate(degrees).scale(factor)
+        .translate(-from.x, -from.y).multiply(view);
+    paintView();
+}
+
 function getCanvasCoords(e) {
+    if (fullView()) {
+        const point = relativePoint(e).matrixTransform(view.inverse());
+        return {
+            x: (point.x / drawCanvas.clientWidth + 0.5) * drawCanvas.width,
+            y: (point.y / drawCanvas.clientHeight + 0.5) * drawCanvas.height
+        };
+    }
     const rect = drawCanvas.getBoundingClientRect();
     const left = drawCanvas.clientLeft || 0, top = drawCanvas.clientTop || 0;
-    const scaleX = drawCanvas.width / (rect.width - 2 * left);
-    const scaleY = drawCanvas.height / (rect.height - 2 * top);
-    const mouseX = (e.clientX - rect.left - left) * scaleX;
-    const mouseY = (e.clientY - rect.top - top) * scaleY;
-    return { x: mouseX, y: mouseY };
+    return {
+        x: (e.clientX - rect.left - left) * drawCanvas.width / (rect.width - 2 * left),
+        y: (e.clientY - rect.top - top) * drawCanvas.height / (rect.height - 2 * top)
+    };
+}
+
+viewport.addEventListener("wheel", e => {
+    if (!fullView() || !e.ctrlKey || !e.deltaY) return;
+    e.preventDefault();
+    if (!drawing) changeView(zoom() - Math.sign(e.deltaY) / 10, relativePoint(e));
+}, {passive:false});
+
+function pairGeometry() {
+    const [a,b] = touches.values();
+    return {
+        center:new DOMPoint((a.x+b.x)/2, (a.y+b.y)/2),
+        distance:Math.hypot(b.x-a.x, b.y-a.y),
+        angle:Math.atan2(b.y-a.y, b.x-a.x)
+    };
+}
+
+viewport.addEventListener("pointerdown", e => {
+    if (!fullView()) return;
+    if (e.pointerType === "touch") {
+        touches.set(e.pointerId, relativePoint(e));
+        if (touches.size > 1 || pinching) {
+            stopDrawing();
+            pinching = true;
+        } else if (e.target === drawCanvas) return;
+    } else if (e.pointerType === "mouse" &&
+        (e.button === 1 || (spaceHeld && e.button === 0))) {
+        stopDrawing();
+        pan = {id:e.pointerId, point:relativePoint(e)};
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
+    viewport.setPointerCapture(e.pointerId);
+}, true);
+
+viewport.addEventListener("pointermove", e => {
+    if (pan?.id === e.pointerId) {
+        const next = relativePoint(e);
+        changeView(zoom(), pan.point, next);
+        pan.point = next;
+        e.stopPropagation();
+    } else if (touches.has(e.pointerId)) {
+        const before = touches.size === 2 && pairGeometry();
+        touches.set(e.pointerId, relativePoint(e));
+        if (pinching) e.stopPropagation();
+        if (!before) return;
+        const after = pairGeometry();
+        if (before.distance > 1 && after.distance > 1)
+            changeView(zoom() * after.distance / before.distance,
+                before.center, after.center, (after.angle-before.angle)*180/Math.PI);
+    }
+}, true);
+
+function endPointer(e) {
+    if (pan?.id === e.pointerId) pan = null;
+    if (touches.delete(e.pointerId) && !touches.size) pinching = false;
+}
+for (const type of ["pointerup","pointercancel","lostpointercapture"])
+    viewport.addEventListener(type, endPointer, true);
+
+function releaseSpace(e) {
+    if (e.type === "blur" || e.code === "Space") spaceHeld = false;
 }
 
 function startDrawing(e) {
@@ -1696,6 +1844,7 @@ timelineToggle.onclick = () => {
     drawSound();
 };
 function updateFullscreen() {
+    resetView();
     timelineToggle.setAttribute("aria-expanded", "false");
     if (initialized) drawSound();
     const active = document.fullscreenElement === host;
@@ -1726,6 +1875,26 @@ async function toggleFullscreen() {
 
 root.addEventListener("keydown", handleShortcut);
 function handleShortcut(e) {
+    if (fullView() && !e.defaultPrevented && !e.altKey && !e.metaKey &&
+        !root.querySelector("dialog[open]") &&
+        !e.target.closest?.("input,textarea,select,[contenteditable]")) {
+        if (e.ctrlKey) {
+            const step = {Equal:1, NumpadAdd:1, Minus:-1, NumpadSubtract:-1,
+                Digit0:0, Numpad0:0}[e.code];
+            if (Number.isInteger(step)) {
+                e.preventDefault();
+                if (!drawing) {
+                    if (step) changeView(zoom() + step / 10);
+                    else resetView();
+                }
+                return;
+            }
+        } else if (e.code === "Space") {
+            e.preventDefault();
+            spaceHeld = true;
+            return;
+        }
+    }
     if (e.defaultPrevented || e.isComposing || (e.ctrlKey && !(e.shiftKey && e.code === 'KeyA')) || e.metaKey || e.altKey ||
         drawing || host.inert || !host.getClientRects().length ||
         root.querySelector("dialog[open]")) return;
@@ -2739,6 +2908,8 @@ function connect() {
     updateFullscreen();
     document.addEventListener("fullscreenchange", updateFullscreen);
     document.addEventListener("keydown", pageShortcut);
+    window.addEventListener("keyup", releaseSpace);
+    window.addEventListener("blur", releaseSpace);
     resizeTimeline.observe(framesStrip);
     loader?.resume();
     if (refreshOnConnect) {
@@ -2758,6 +2929,8 @@ function disconnect() {
     connected = false;
     document.removeEventListener("fullscreenchange", updateFullscreen);
     document.removeEventListener("keydown", pageShortcut);
+    window.removeEventListener("keyup", releaseSpace);
+    window.removeEventListener("blur", releaseSpace);
     resizeTimeline.disconnect();
     loader?.pause();
     window.removeEventListener("beforeunload", warn);

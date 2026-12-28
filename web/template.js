@@ -90,6 +90,7 @@ const AnimateFXTemplate = (() => {
                             <rect x="2" y="3" width="20" height="18" rx="2"/><path d="M7 3v18M17 3v18M2 9h5m10 0h5M2 15h5m10 0h5M7 12h10"/>
                         </svg>
                     </button>
+                    <button type="button" id="view-scale" title="Сбросить вид (Ctrl+0)">100%</button>
                     <button type="button" class="tool-btn ms-auto" id="afx-fullscreen" hidden>
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                              stroke-width="2" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>

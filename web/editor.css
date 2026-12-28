@@ -460,3 +460,41 @@ canvas {
 .layer-row :is(input,select,button) {color:inherit;background-color:var(--bs-body-bg,white);border:1px solid var(--bs-border-color,#aaa);border-radius:.3rem;}
 .layer-row button {cursor:grab;}
 .layer-row label {display:flex;gap:.25rem;align-items:center;}
+
+.frames-strip {max-height:240px;}
+.frame-slot {height:auto;}
+.frame-thumb {
+    margin-bottom:4px;
+    background:repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 0 0 / 10px 10px;
+}
+.frame-slot span {pointer-events:none;}
+#view-scale {display:none;}
+:host(:fullscreen) #view-scale {
+    display:block;
+    font:inherit;
+    font-variant-numeric:tabular-nums;
+    width:5em;
+    border:1px solid var(--bs-border-color);
+    border-radius:5px;
+    color:inherit;
+    background:var(--bs-tertiary-bg);
+}
+:host(:fullscreen) #file-status:empty {display:none;}
+:host(:fullscreen) .col-auto {overflow:clip;}
+:host(:fullscreen) .canvas-container {
+    overflow:visible;
+    touch-action:none;
+    cursor:default;
+    container-type:size;
+}
+:host(:fullscreen) .canvas-wrapper {
+    width:min(100cqw,150cqh);
+    height:min(100cqh,66.66667cqw);
+    cursor:none;
+}
+:host(:fullscreen) .canvas-wrapper canvas {width:100%;}
+:host(:fullscreen) :is(.toolbar,#timeline,#file-status) {
+    position:relative;
+    background:var(--afx-toolbar-background,var(--bs-body-bg,#fff));
+    flex-shrink:0;
+}
