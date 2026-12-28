@@ -1806,9 +1806,9 @@ confirmSave.addEventListener("click", () => {
     saveError.classList.add("d-none");
     api.publish().then(() => dialog.close()).catch(error => {
         if (error.name !== "AbortError")
-            failSave(error.code === "SOURCE_CHANGED"
+            failSave(error.publicMessage || (error.code === "SOURCE_CHANGED"
                 ? "Не удалось опубликовать мульт. Сравните правки с новой версией в другой вкладке."
-                : "Не удалось опубликовать мульт. Проверьте статус записи и черновика перед повтором.");
+                : "Не удалось опубликовать мульт. Проверьте статус записи и черновика перед повтором."));
     });
 });
 
@@ -2634,15 +2634,19 @@ function report(operation, error, fallback) {
         "INVALID_SOURCE","FRAME_LOAD_FAILED","SOURCE_CHANGED","ACCESS_DENIED","UNSUPPORTED_FORMAT"];
     const code = known.includes(error?.code) ? error.code : fallback;
     emit("error", {code, operation});
-    if (fileStatus) fileStatus.textContent = {
+    const result = fault(code);
+    if (operation === "publish" && typeof error?.publicMessage === "string" &&
+        error.publicMessage.length <= 240 && error.publicMessage.trim())
+        result.publicMessage = error.publicMessage.trim();
+    if (fileStatus) fileStatus.textContent = result.publicMessage || ({
         UNSUPPORTED_FORMAT:"Версия формата файла не поддерживается.",
         LIMIT_EXCEEDED:"Превышено ограничение проекта.",
         UNSAVED_CHANGES:"Сначала сохраните текущий мульт.",
         SOURCE_CHANGED:"Исходный мульт изменился.",
         INVALID_FILE:"Ошибка открытия файла.",
         PUBLISH_FAILED:"Не удалось подтвердить публикацию."
-    }[code] || "Не удалось выполнить операцию.";
-    return fault(code);
+    }[code] || "Не удалось выполнить операцию.");
+    return result;
 }
 
 function configure() {
