@@ -1,5 +1,5 @@
 "use strict";
-const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.2.0"});
+const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.3.0"});
 
 // One closure per component.
 function createAnimateEditor(root, host, config, emit = () => {}) {
@@ -58,7 +58,10 @@ const WHITE = '#ffffff';
 
 // Цвет "чернил", который виден на данном фоне
 function contrastColor(bg) {
-    return bg === BLACK ? WHITE : BLACK;
+    const luminance = channels(bg).map(c => c / 255).map(c =>
+        c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return luminance[0]*0.2126 + luminance[1]*0.7152 + luminance[2]*0.0722 > 0.179
+        ? BLACK : WHITE;
 }
 
 function currentBg() {
@@ -75,6 +78,7 @@ function applyBackground() {
     const ink = contrastColor(bg);
     const oldInk = inkBtn.dataset.color;
     workspace.style.setProperty('--canvas-bg', bg);
+    field('bg-swatch').style.fill = bg;
     inkBtn.dataset.color = ink;
     inkBtn.style.background = ink;
     inkBtn.title = "Контрастные чернила для фона кадра · " + (ink === WHITE ? "белые" : "чёрные");
@@ -548,6 +552,7 @@ function bindSlot(slot, index, fresh = false) {
             node.dataset.index = index;
         }
         node.classList.toggle("current", selected && i === project.activeLayer);
+        node.style.backgroundColor = frame.background;
         const previous = bindings.get(node);
         if (previous?.frame === frame && previous.layer === i &&
             previous.generation === thumbGeneration && previous.failed === failed) return;
@@ -933,6 +938,58 @@ function releaseSpace(e) {
     if (e.type === "blur" || e.code === "Space") spaceHeld = false;
 }
 
+const fillTool = field("fill-tool");
+const tolerance = field("fill-tolerance");
+const opacity = field("ink-opacity");
+tolerance.oninput = () => field("fill-value").value = tolerance.value;
+opacity.oninput = () => field("ink-value").value = opacity.value + "%";
+
+function fillRegion(image, x, y, rgba, limit) {
+    const {width, height, data} = image;
+    if (x < 0 || y < 0 || x >= width || y >= height) return false;
+    const seed = y * width + x;
+    const [r,g,b,a] = data.subarray(seed * 4, seed * 4 + 4);
+    const seen = new Uint8Array(width * height);
+    const queue = new Uint32Array(width * height);
+    let count = 0, changed = false;
+
+    function visit(pixel) {
+        if (seen[pixel]) return;
+        seen[pixel] = 1;
+        const i = pixel * 4;
+        const alpha = data[i + 3];
+        // Compare premultiplied colours so transparent RGB does not block a fill.
+        if (Math.abs(alpha - a) <= limit &&
+            Math.abs(data[i] * alpha - r * a) <= limit * 255 &&
+            Math.abs(data[i+1] * alpha - g * a) <= limit * 255 &&
+            Math.abs(data[i+2] * alpha - b * a) <= limit * 255) {
+            queue[count++] = pixel;
+            for (let c = 0; c < 4; c++) {
+                if (data[i+c] !== rgba[c]) changed = true;
+                data[i+c] = rgba[c];
+            }
+        } else if (!a && alpha < 255) {
+            // Paint behind a translucent contour without crossing it.
+            const under = rgba[3] * (1 - alpha / 255);
+            for (let c = 0; c < 3; c++) {
+                data[i+c] = (data[i+c] * alpha + rgba[c] * under) / (alpha + under);
+            }
+            data[i+3] = alpha + under;
+        }
+    }
+
+    visit(seed);
+    for (let head = 0; head < count; head++) {
+        const p = queue[head];
+        const column = p % width;
+        if (column) visit(p - 1);
+        if (column + 1 < width) visit(p + 1);
+        if (p >= width) visit(p - width);
+        if (p + width < seen.length) visit(p + width);
+    }
+    return changed;
+}
+
 function startDrawing(e) {
     if (e.button !== 0) return;
     drawCanvas.focus({preventScroll:true});
@@ -940,14 +997,28 @@ function startDrawing(e) {
     if (sampling) return sampleCanvas(e);
     const layer = stack()[project.activeLayer];
     if (layer.locked || !layer.visible) return;
-    drawing = true;
     cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
     const coords = getCanvasCoords(e);
+    if (currentTool === "fill") {
+        const ctx = ink();
+        const {width, height} = ctx.canvas;
+        const image = ctx.getImageData(0, 0, width, height);
+        const color = [...channels(currentColor), Math.round(255 * opacity.value / 100)];
+        if (fillRegion(image, Math.floor(coords.x), Math.floor(coords.y),
+            color, Number(tolerance.value))) {
+            ctx.putImageData(image, 0, 0);
+            saveCurrentFrame();
+            loader?.pump();
+        }
+        return;
+    }
+    drawing = true;
     if (currentTool === 'eraser') {
         ink().globalCompositeOperation = 'destination-out';
     } else {
         ink().globalCompositeOperation = 'source-over';
         ink().strokeStyle = currentColor;
+        ink().globalAlpha = opacity.value / 100;
     }
     ink().lineWidth = brushSize;
     ink().lineCap = 'round';
@@ -969,6 +1040,7 @@ function stopDrawing() {
     if (drawing) {
         drawing = false;
         ink().closePath();
+        ink().globalAlpha = 1;
         ink().globalCompositeOperation = 'source-over';
         saveCurrentFrame();
         loader?.pump();
@@ -1159,16 +1231,18 @@ eraserTool.addEventListener('click', () => {
     updateToolUI();
 });
 
+fillTool.onclick = () => {
+    if (sampling) toggleSample();
+    currentTool = "fill";
+    updateToolUI();
+};
+
 function updateToolUI() {
-    // Убираем active у обеих кнопок
-    pencilTool.classList.remove('active');
-    eraserTool.classList.remove('active');
-    // Добавляем active к выбранному инструменту
-    if (currentTool === 'pencil') {
-        pencilTool.classList.add('active');
-    } else {
-        eraserTool.classList.add('active');
-    }
+    pencilTool.classList.toggle("active", currentTool === "pencil");
+    eraserTool.classList.toggle("active", currentTool === "eraser");
+    fillTool.classList.toggle("active", currentTool === "fill");
+    drawCanvas.style.cursor = sampling || currentTool === "fill" ? "crosshair" : "";
+    if (lastMouseCoords) drawCursor(lastMouseCoords.x, lastMouseCoords.y);
 }
 
 sizeBtns.forEach(btn => {
@@ -1232,7 +1306,7 @@ function choose(color, fill = secondary, reset = true) {
     if (reset && !pa("picker").hidden) startMixer();
 }
 
-function grid(container, values) {
+function grid(container, values, onSelect = null) {
     container.replaceChildren();
     for (const c of values) {
         const btn = document.createElement("button");
@@ -1242,12 +1316,14 @@ function grid(container, values) {
         paintButton(btn, c);
         if (container === field("palette")) enableReorder(btn);
         btn.onclick = () => {
-            if (editing && container === field("palette")) startMixer(c);
+            if (onSelect) onSelect(c);
+            else if (editing && container === field("palette")) startMixer(c);
             else choose(c);
         };
         btn.oncontextmenu = e => {
             e.preventDefault();
-            if (!editing) choose(c, true);
+            if (onSelect) onSelect(c);
+            else if (!editing) choose(c, true);
         };
         container.append(btn);
     }
@@ -1761,7 +1837,7 @@ function toggleSample() {
     sampling = !sampling;
     pa("open").classList.toggle("sampling", sampling);
     pa("open").title = sampling ? "Пипетка (Esc - отмена)" : "Палитра";
-    drawCanvas.style.cursor = sampling ? "crosshair" : "";
+    updateToolUI();
     paletteDialog.close();
     drawCanvas.focus();
 }
@@ -1776,18 +1852,33 @@ function sampleCanvas(e) {
 }
 
 
-// Переключение фона текущего кадра чёрный <-> белый. Остальные кадры не
-// меняются; чернила кадра перекрашиваются вместе с фоном (чёрное на белом
-// становится белым на чёрном).
-bgToggleBtn.addEventListener('click', async () => {
-    if (playing || fileBusy || !initialized) return;
+// Use the drawing palette without altering the selected brush colours.
+const bgDialog = field("bg-dialog");
+const bgColor = field("bg-color");
+function selectBackground(color) {
+    bgColor.value = color;
+    for (const button of field("bg-palette").children)
+        button.setAttribute("aria-pressed", button.dataset.color === color);
+}
+bgColor.addEventListener("input", () => selectBackground(bgColor.value));
+bgToggleBtn.addEventListener("click", () => {
     if (!editable()) return;
     stopDrawing();
-    const oldBg = currentBg();
-    if (!project.layers) recolorInk(contrastColor(oldBg), oldBg);
-    saveCurrentFrame(contrastColor(oldBg));
-    await drawOnionSkin();
+    grid(field("bg-palette"), unique([BLACK, WHITE, ...colors]), selectBackground);
+    selectBackground(currentBg());
+    bgDialog.showModal();
 });
+field("bg-cancel").onclick = () => bgDialog.close();
+field("bg-apply").onclick = async () => {
+    const next = bgColor.value;
+    bgDialog.close();
+    if (!editable() || next === currentBg()) return;
+    const oldBg = currentBg();
+    if (!project.layers && [BLACK, WHITE].includes(oldBg) && [BLACK, WHITE].includes(next))
+        recolorInk(contrastColor(oldBg), contrastColor(next));
+    saveCurrentFrame(next);
+    await drawOnionSkin();
+};
 
 // ========== Сохранение ==========
 
@@ -1796,19 +1887,67 @@ saveBtn.addEventListener('click', async () => {
     if (playing) { stopPreview(); await loadCurrentFrame(); }
     stopDrawing();
     // прошлая ошибка сохранения не должна висеть при новой попытке
+    clearFieldErrors();
     saveError.classList.add("d-none");
     saveProgress.classList.add("d-none");
     dialog.showModal();
 });
 
+const publicationFields = [modalTitleInput, field("modal-tags"), field("modal-description")];
+let showingFieldErrors = false;
+
+function clearFieldErrors() {
+    showingFieldErrors = false;
+    for (const input of publicationFields) {
+        input.removeAttribute("aria-invalid");
+        input.removeAttribute("aria-describedby");
+    }
+}
+
+function validatePublicationFields(focus) {
+    clearFieldErrors();
+    const [title, tags, description] = publicationFields;
+    const messages = [];
+    function invalid(input, message) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", "save-error");
+        messages.push(message);
+    }
+    if (!title.value.trim()) invalid(title, "Введите название мульта");
+    if (title.value.trim().length > title.maxLength)
+        invalid(title, "Сократите название до 100 символов");
+    const values = readTags();
+    if (values.length > 20) invalid(tags, "Оставьте не больше 20 тегов");
+    if (values.some(tag => tag.length > 30))
+        invalid(tags, "Сократите каждый тег до 30 символов");
+    if (values.some(tag => !tag.trim())) invalid(tags, "Удалите пустые теги");
+    if (description.value.trim().length > description.maxLength)
+        invalid(description, "Сократите описание до 1000 символов");
+    saveError.classList.add("d-none");
+    if (!messages.length) return true;
+    showingFieldErrors = true;
+    failSave(messages.join("\n"));
+    if (focus) publicationFields.find(input => input.hasAttribute("aria-invalid")).focus();
+    return false;
+}
+
+for (const input of publicationFields) input.addEventListener("input", () => {
+    if (showingFieldErrors) validatePublicationFields(false);
+});
+
 confirmSave.addEventListener("click", () => {
     if (fileBusy || !initialized || publication) return;
-    saveError.classList.add("d-none");
+    if (!validatePublicationFields(true)) return;
     api.publish().then(() => dialog.close()).catch(error => {
         if (error.name !== "AbortError")
-            failSave(error.publicMessage || (error.code === "SOURCE_CHANGED"
-                ? "Не удалось опубликовать мульт. Сравните правки с новой версией в другой вкладке."
-                : "Не удалось опубликовать мульт. Проверьте статус записи и черновика перед повтором."));
+            failSave(error.publicMessage || ({
+                SOURCE_CHANGED: "Исходный мульт изменился. Сравните правки с новой версией в другой вкладке.",
+                LIMIT_EXCEEDED: "Превышен лимит размера мульта или количества кадров.",
+                FRAME_LOAD_FAILED: "Не удалось подготовить кадры. Проверьте, все ли кадры загружены.",
+                ACCESS_DENIED: "Нет прав на публикацию мульта.",
+                FEATURE_DISABLED: "Публикация недоступна в этом редакторе.",
+                BUSY: "Дождитесь окончания текущей операции."
+            }[error.code] || "Не удалось опубликовать мульт. Проверьте статус записи и черновика перед повтором."));
     });
 });
 
@@ -1838,14 +1977,35 @@ updateLayout();
 const fullscreenButton = field("afx-fullscreen");
 fullscreenButton.addEventListener("click", toggleFullscreen);
 const timelineToggle = field("timeline-toggle");
+const advancedToggle = field("advanced-toggle");
+const advancedTools = field("advanced-tools");
+function showAdvancedTools(expanded) {
+    advancedTools.hidden = !expanded;
+    advancedToggle.setAttribute("aria-expanded", String(expanded));
+    if (expanded) renderLayers();
+}
+advancedToggle.onclick = () => {
+    const expanded = advancedTools.hidden;
+    if (expanded && fullView()) {
+        timelineToggle.setAttribute("aria-expanded", "true");
+    }
+    showAdvancedTools(expanded);
+    if (expanded && fullView()) {
+        renderWindow(project.index);
+        drawSound();
+    }
+};
 timelineToggle.onclick = () => {
-    timelineToggle.setAttribute("aria-expanded", String(timelineToggle.getAttribute("aria-expanded") !== "true"));
+    const expanded = timelineToggle.getAttribute("aria-expanded") !== "true";
+    timelineToggle.setAttribute("aria-expanded", String(expanded));
+    if (!expanded) showAdvancedTools(false);
     renderWindow(project.index);
     drawSound();
 };
 function updateFullscreen() {
     resetView();
     timelineToggle.setAttribute("aria-expanded", "false");
+    if (fullView()) showAdvancedTools(false);
     if (initialized) drawSound();
     const active = document.fullscreenElement === host;
     fullscreenButton.hidden = !document.fullscreenEnabled;
@@ -1955,6 +2115,12 @@ function handleShortcut(e) {
         pasteFrame();
     }
 
+    if (e.code === "KeyG") {
+        e.preventDefault();
+        fillTool.click();
+        return;
+    }
+
     // Клавиша B (карандаш)
     if (e.code === 'KeyB') {
         e.preventDefault();
@@ -2045,7 +2211,7 @@ let lastMouseCoords = null; // последние координаты мыши 
 
 function drawCursor(x, y) {
     cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
-    if (x === undefined || y === undefined) return;
+    if (currentTool === "fill" || x === undefined || y === undefined) return;
 
     const radius = brushSize / 2;
 
@@ -2252,7 +2418,7 @@ async function addSound(file,at) {
 }
 // Finite WebM with one VP8 track and an optional Opus track. Timestamps are
 // derived from frame/sample indices, independent of browser timer throttling.
-async function encodeWebM(canvas,frames,meta,audio,duration,progress) {
+async function encodeWebM(canvas,frames,meta,audio,duration) {
     const bytes=(...values)=>new Uint8Array(values);
     const uint=n=>{
         const values=[n&255];
@@ -2311,7 +2477,6 @@ async function encodeWebM(canvas,frames,meta,audio,duration,progress) {
             try { video.encode(frame,{keyFrame:i%(meta.fps*2)===0}); }
             finally { frame.close(); }
             if (video.encodeQueueSize>=4) await video.flush();
-            progress(i/count*(audio?.length ? .75 : 1));
         }
         await video.flush();
         if (audio) {
@@ -2336,7 +2501,6 @@ async function encodeWebM(canvas,frames,meta,audio,duration,progress) {
                     sampleRate:48000,timestamp:Math.round(i*1e6/48000),data});
                 try { opus.encode(part); } finally { part.close(); }
                 if (opus.encodeQueueSize>=100) await opus.flush();
-                progress(.75+.25*i/samples);
             }
             await opus.flush();
             const head=privateData ?? bytes(79,112,117,115,72,101,97,100,1,2,56,1,128,187,0,0,0,0,0);
@@ -2368,34 +2532,28 @@ async function encodeWebM(canvas,frames,meta,audio,duration,progress) {
     return file;
 }
 
-field("video-export").onclick=async e=>{
-    const button=e.currentTarget;
-    if (playing || recording || fileBusy || !config.features.exportFile) return;
-    button.disabled=true;
+async function exportWebM(meta,frames,audioBuffers) {
     const player=new PpaaaaaFormat.SoundPlayer();
-    let stream;
+    let stream, recorder, canvas;
     try {
-        const {meta,images}=checkedSnapshot({title:metadata().title || "Мульт"});
         const {width,height,fps}=meta;
-        const canvas=document.createElement("canvas");
+        canvas=document.createElement("canvas");
         const scale=Math.min(1,1920/width,1080/height);
         canvas.width=Math.max(2,Math.round(width*scale/2)*2);
         canvas.height=Math.max(2,Math.round(height*scale/2)*2);
         const ctx=canvas.getContext("2d");
         ctx.scale(canvas.width/width,canvas.height/height);
-        const frames=await normalizedFrames(width,height,images);
+
         const seconds=frames.length/fps;
-        player.prepare(meta.sound,buffers,seconds);
+        player.prepare(meta.sound,audioBuffers,seconds);
         const audio=await player.buffer;
-        const duration=player.mode==="music" ? Math.max(seconds,audio.duration) : seconds;
+        const duration=player.mode==="music" && audio ? Math.max(seconds,audio.duration) : seconds;
         if (window.VideoEncoder && (!audio || window.AudioEncoder)) {
-            const file=await encodeWebM(canvas,frames,meta,audio,duration,value=>{
-                button.textContent=Math.floor(value*100)+"%";
-            });
-            PpaaaaaFormat.download(file,meta.title,".webm");
-            return;
+            return await encodeWebM(canvas,frames,meta,audio,duration);
         }
-        stream=canvas.captureStream(fps);
+        canvas.style.cssText="position:fixed;left:-10000px;top:0;pointer-events:none";
+        document.body.append(canvas);
+        stream=canvas.captureStream(0);
         let output;
         if (audio) {
             player.ctx=new AudioContext();
@@ -2403,7 +2561,7 @@ field("video-export").onclick=async e=>{
             output=player.ctx.createMediaStreamDestination();
             stream.addTrack(output.stream.getAudioTracks()[0]);
         }
-        const recorder=new MediaRecorder(stream,{mimeType:audio ? "video/webm;codecs=vp8,opus" : "video/webm;codecs=vp8"});
+        recorder=new MediaRecorder(stream,{mimeType:audio ? "video/webm;codecs=vp8,opus" : "video/webm;codecs=vp8"});
         const chunks=[];
         let size=0;
         recorder.ondataavailable=event=>{
@@ -2420,35 +2578,41 @@ field("video-export").onclick=async e=>{
             const bitmap=await createImageBitmap(frames[index]);
             ctx.fillStyle=meta.frame_backgrounds[index];
             ctx.fillRect(0,0,width,height);
-            if (!i) {
-                recorder.start(500);
-                await player.play(0,output);
-                started=performance.now();
-            }
             ctx.drawImage(bitmap,0,0);
             bitmap.close();
+            if (!i) {
+                await new Promise((resolve,reject)=>{
+                    const timer=setTimeout(()=>reject(Error("Не удалось начать запись WebM")),15000);
+                    recorder.onstart=()=>{clearTimeout(timer); resolve();};
+                    recorder.onerror=e=>{clearTimeout(timer); failure=e.error; reject(failure);};
+                    try { recorder.start(500); }
+                    catch (error) { clearTimeout(timer); reject(error); }
+                });
+                await player.play(0,output);
+                started=performance.now();
+                // Trigger a paint after recording starts, even for one frame.
+                ctx.drawImage(canvas,0,0,width,height);
+            }
             stream.getVideoTracks()[0].requestFrame?.();
-            button.textContent=Math.floor(i*100/(duration*fps))+"%";
             await new Promise(resolve=>setTimeout(resolve,started+(i+1)*1000/fps-performance.now()));
         }
-        if (duration<.5) {
-            ctx.drawImage(canvas,0,0,width,height);
-            stream.getVideoTracks()[0].requestFrame?.();
-            await new Promise(resolve=>setTimeout(resolve,500));
-        }
+        // Record the final time boundary without adding half a second to short clips.
+        ctx.drawImage(canvas,0,0,width,height);
+        stream.getVideoTracks()[0].requestFrame?.();
+        await new Promise(resolve=>setTimeout(resolve,50));
         recorder.stop();
         await done;
         if (failure) throw failure;
         if (!size || size>PpaaaaaFormat.LIMITS.archive) throw Error("Проверьте размер видео");
-        PpaaaaaFormat.download(new Blob(chunks,{type:"video/webm"}),meta.title,".webm");
-    } catch (error) { alert("Не удалось создать видео. "+error.message); }
-    finally {
+        return new Blob(chunks,{type:"video/webm"});
+    } finally {
+        if (recorder && recorder.state!=="inactive") recorder.stop();
         stream?.getTracks().forEach(t=>t.stop());
+        canvas?.remove();
         player.close();
-        button.disabled=false;
-        button.textContent="WebM";
     }
-};
+}
+
 const recordButton=field("record");
 function releaseMic() {
     mic?.getTracks().forEach(t=>t.stop());
@@ -2506,7 +2670,7 @@ for (const id of ["modal-title", "modal-description", "modal-fps", "modal-tags"]
 
 // Предупреждение перед уходом
 function warn(e) {
-    if (formChanged || drawing) {
+    if ((formChanged || drawing) && !drafts.savedForNavigation) {
         e.preventDefault();
         e.returnValue = 'Вы уверены, что хотите выйти? Весь текущий прогресс будет удалён.';
         return e.returnValue;
@@ -2532,6 +2696,7 @@ if (fileInput) {
         }
         picker.addEventListener("change", () => {
             field("gif-hint").hidden = picker.value !== ".gif";
+            field("webm-hint").hidden = picker.value !== ".webm";
         });
     }
 }
@@ -2588,7 +2753,10 @@ async function normalizedFrames(width,height, images) {
     }
     return blobs;
 }
-importBtn?.addEventListener('click',()=>fileInput.click());
+importBtn?.addEventListener("click", () => {
+    if (config.features.requestImport) emit("file-request", {operation:"importFile"});
+    else if (config.features.importFile) fileInput.click();
+});
 fileInput?.addEventListener('change',async()=>{
     const file=fileInput.files[0]; fileInput.value='';
     if(!file || fileBusy || !initialized) return;
@@ -2598,8 +2766,12 @@ fileInput?.addEventListener('change',async()=>{
 });
 exportBtn.addEventListener("click", async () => {
     if (fileBusy || publication || !initialized || exportBtn.disabled) return;
+    if (config.features.requestExport) {
+        emit("file-request", {operation:"exportFile"});
+        return;
+    }
+    if (!validatePublicationFields(true)) return;
     exportBtn.disabled = true;
-    saveError.classList.add("d-none");
     try {
         const extension = field("file-extension").value;
         const title = metadata().title;
@@ -2610,7 +2782,7 @@ exportBtn.addEventListener("click", async () => {
         dialog.close();
     } catch (error) {
         failSave(error.code === "LIMIT_EXCEEDED"
-            ? "Мульт слишком большой для GIF. Скачайте проект .ppaaaaa."
+            ? "Мульт слишком большой для выбранного формата. Скачайте проект .ppaaaaa."
             : "Проверьте название, FPS и размер мульта.");
     } finally {
         exportBtn.disabled = fileBusy || !project.complete;
@@ -2659,10 +2831,9 @@ function configure() {
     root.querySelector(".afx").dataset.bsTheme = theme === "auto"
         ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
     configurePalette();
-    field("video-export").hidden = !config.features.exportFile;
-    importBtn.hidden = !config.features.importFile;
+    importBtn.hidden = !config.features.importFile && !config.features.requestImport;
     exportBtn.hidden = field("file-extension").hidden =
-        root.querySelector('label[for="file-extension"]').hidden = !config.features.exportFile;
+        root.querySelector('label[for="file-extension"]').hidden = !config.features.exportFile && !config.features.requestExport;
     confirmSave.hidden = !config.features.publish || !config.transport;
     field("modal-fps").max = config.limits.maxFps;
     if (initialized && !playing) drawOnionSkin();
@@ -2816,10 +2987,13 @@ function checkedSnapshot(overrides = {}) {
 async function exportFile(options) {
     try {
         if (!config.features.exportFile) throw fault("FEATURE_DISABLED");
-        if (!["ppaaaaa","gif"].includes(options?.format ?? "ppaaaaa")) throw fault("UNSUPPORTED_FORMAT");
+        if (!["ppaaaaa","gif","webm"].includes(options?.format ?? "ppaaaaa")) throw fault("UNSUPPORTED_FORMAT");
         const {meta,images} = checkedSnapshot(options?.metadata);
+        const audioBuffers = buffers.slice();
         const blobs = await normalizedFrames(meta.width, meta.height, images);
-        const archive = options?.format === "gif"
+        const archive = options?.format === "webm"
+            ? await exportWebM(meta, blobs, audioBuffers)
+            : options?.format === "gif"
             ? await PpaaaaaFormat.exportGif(meta, blobs)
             : await PpaaaaaFormat.exportFile(meta, blobs, AFX_EDITOR);
         emit("export", {frameCount:images.length});
@@ -2950,6 +3124,7 @@ function disconnect() {
     cache = newCache();
     drafts.disconnect();
     if (dialog.open) dialog.close();
+    if (bgDialog.open) bgDialog.close();
 }
 
 function requireProject(operation) {
@@ -2959,6 +3134,10 @@ function requireProject(operation) {
 
 const api = {
     connect, disconnect, configure, exportFile, publish, announce,
+    async saveDraft() {
+        requireProject("saveDraft");
+        return drafts.saveCurrent();
+    },
     initial:input => openProject(input, {}, false, true),
     importFile:(file, options) => openProject(file, options, true),
     loadProject:(source, options) => openProject(source, options, false),
@@ -3008,7 +3187,7 @@ async function recoverMissing(signal) {
         signal.throwIfAborted();
         if (!matches()) throw fault("SOURCE_CHANGED");
         const {image,background} = await source.getFrame(frame.image.missing, signal);
-        if (!["#000000","#ffffff"].includes(background)) throw fault("FRAME_LOAD_FAILED");
+        if (!PpaaaaaFormat.isBackground(background)) throw fault("FRAME_LOAD_FAILED");
         await AnimateFXDraftStore.validateImage(image, meta, bitmap => {
             signal.throwIfAborted();
             if (!matches()) throw fault("SOURCE_CHANGED");
@@ -3028,6 +3207,7 @@ drafts = createDrafts({
     newCache,
     recoverMissing, automatic:() => !!loader, restored:announce,
     field, context:config.draftContext, snapshot, restoreState, busy, stopDrawing,
+    recovered:() => emit("draft-recovered"),
     dirty:() => formChanged, blocked:() => fileBusy || !!publication,
     drawing:() => drawing, limits:() => config.limits
 });

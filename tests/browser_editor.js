@@ -18,7 +18,7 @@ async () => {
     const root = first.shadowRoot;
     const btn = id => root.getElementById(id);
     assert(!document.getElementById("draw-canvas") && root.mode === "open", "shadow");
-    assert(first.apiVersion === "1.8" && first.formatVersion === "1.2", "version");
+    assert(first.apiVersion === "1.11" && first.formatVersion === "1.3", "version");
     btn("pa-open").click();
     btn("pa-new").click();
     const slider = btn("pa-slider");
@@ -75,6 +75,8 @@ async () => {
     first.append(info);
     await Promise.resolve();
     const panel = root.querySelector(".info-panel");
+    assert(btn("draft-status").compareDocumentPosition(root.querySelector('slot[name="information"]')) &
+        Node.DOCUMENT_POSITION_FOLLOWING, "draft status above host information");
     const original = getComputedStyle(panel).backgroundColor;
     first.style.setProperty("--bs-tertiary-bg", "magenta");
     assert(getComputedStyle(panel).backgroundColor === original, "isolated panel");
@@ -105,13 +107,23 @@ async () => {
     btn("draw-canvas").dispatchEvent(new KeyboardEvent("keydown",{code:"KeyC", bubbles:true, composed:true}));
     first.addFrame();
     btn("bg-toggle").click();
+    root.querySelector('#bg-palette [data-color="#000000"]').click();
+    btn("bg-apply").click();
+    btn("bg-toggle").click();
+    btn("bg-color").value = "#123456";
+    btn("bg-apply").click();
+    assert(root.querySelector('.frame-thumb.current').style.backgroundColor === "rgb(18, 52, 86)", "thumbnail background");
+    btn("bg-toggle").click();
+    btn("bg-color").value = "#abcdef";
+    btn("bg-cancel").click();
+    assert(root.querySelector('.frame-thumb.current').style.backgroundColor === "rgb(18, 52, 86)", "cancel background");
     assert(first.frameCount === 2 && first.dirty, "insert");
     first.preview();
     first.stopPreview();
     const blob = await first.exportFile({metadata:{title:"Тест"}});
     assert(first.dirty, "export cannot clear dirty");
     const archive = await PpaaaaaFormat.importFile(blob);
-    assert(archive.metadata.frame_backgrounds.join() === "#ffffff,#000000", "toggle");
+    assert(archive.metadata.frame_backgrounds.join() === "#ffffff,#123456", "background");
     const file = new File([blob],"test.ppaaaaa");
     await rejects(first.importFile(file), "UNSAVED_CHANGES");
     await rejects(first.importFile(new File(["broken"],"bad"),{discardChanges:true}), "INVALID_FILE");
@@ -226,6 +238,28 @@ async () => {
     assert(canvas.width === 3000 && canvas.height === 2000 && empty.fps === 10, "blank size and fps");
     assert(empty.shadowRoot.querySelector(".ink-color").dataset.color === "#ffffff", "black background");
     empty.remove();
+
+    {
+        const bucket = await mount(document.createElement("animate-fx"));
+        const control = id => bucket.shadowRoot.getElementById(id);
+        const area = control("draw-canvas");
+        const ctx = area.getContext("2d");
+        ctx.lineWidth = 20;
+        ctx.strokeRect(300,300,800,800);
+        ctx.fillStyle = "#ff000080";
+        ctx.fillRect(600,310,1,780);
+        control("ink-opacity").value = 50;
+        control("fill-tolerance").value = 0;
+        area.dispatchEvent(new KeyboardEvent("keydown",{code:"KeyG",bubbles:true}));
+        const rect = area.getBoundingClientRect();
+        area.dispatchEvent(new MouseEvent("mousedown",{
+            clientX:rect.left + rect.width / 6, clientY:rect.top + rect.height / 4
+        }));
+        const alpha = x => ctx.getImageData(x,500,1,1).data[3];
+        assert(alpha(500) === 128 && alpha(600) === 192, "fill opacity and edge");
+        assert(!alpha(700) && !alpha(1500), "fill respects borders");
+        bucket.remove();
+    }
 
     const failed = document.createElement("animate-fx");
     failed.draftContext = {owner:"test", project:"failed"};

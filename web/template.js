@@ -42,8 +42,8 @@ const AnimateFXTemplate = (() => {
                     </div>
 
                     <div class="tool-group">
-                        <button type="button" class="tool-btn" id="import-file" title="Открыть файл .ppaaaaa или .gif" aria-label="Открыть файл .ppaaaaa или .gif"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V5H10L12 7H20V11M3 19L6 11H22L19 19Z"/></svg></button>
-                        <input type="file" id="cartoon-file" accept=".ppaaaaa,.gif" hidden>
+                        <button type="button" class="tool-btn" id="import-file" title="Открыть файл .ppaaaaa, .gif или .webm" aria-label="Открыть файл .ppaaaaa, .gif или .webm"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V5H10L12 7H20V11M3 19L6 11H22L19 19Z"/></svg></button>
+                        <input type="file" id="cartoon-file" accept=".ppaaaaa,.gif,.webm" hidden>
                     </div>
 
                     <!-- Инструменты рисования -->
@@ -54,8 +54,16 @@ const AnimateFXTemplate = (() => {
                         <button type="button" class="tool-btn" id="eraser-tool" title="Ластик">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 20L3 15L15 3L21 9L10 20H8ZM8 10L14 16M10 20H22"/></svg>
                         </button>
-                        <button type="button" class="tool-btn" id="bg-toggle" title="Фон холста: чёрный / белый">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2A10 10 0 1 1 12 22A10 10 0 1 1 12 2ZM12 2V22M9 5V19M6 8V16"/></svg>
+                        <div class="bucket">
+                            <button type="button" class="tool-btn" id="fill-tool" title="Заливка (G)" aria-label="Заливка (G)">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 12L12 3L20 11L11 20Z M3 12H19 M5 2L12 9"/><path fill="currentColor" d="M20 15Q16 21 20 21Q24 21 20 15Z"/></svg>
+                            </button>
+                            <label>Допуск <output id="fill-value">16</output>
+                                <input id="fill-tolerance" type="range" min="0" max="255" value="16">
+                            </label>
+                        </div>
+                        <button type="button" class="tool-btn" id="bg-toggle" title="Цвет фона кадра" aria-label="Цвет фона кадра">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect id="bg-swatch" x="3" y="3" width="18" height="18" rx="4" fill="#ffffff"/></svg>
                         </button>
                     </div>
 
@@ -85,6 +93,9 @@ const AnimateFXTemplate = (() => {
                         </svg>
                     </button>
                     <button id="pa-colors" class="tool-btn" type="button" aria-label="Поменять цвета местами (X)"><i></i><i></i></button>
+                    <button type="button" class="tool-btn" id="advanced-toggle" aria-expanded="false" aria-controls="advanced-tools" title="Дополнительные инструменты">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 5H8M12 5H21M3 12H14M18 12H21M3 19H6M10 19H21"/><circle cx="10" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="19" r="2"/></svg>
+                    </button>
                     <button type="button" class="tool-btn" id="timeline-toggle" aria-expanded="false" aria-controls="timeline" title="Кадры и звук" aria-label="Кадры и звук">
                         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                             <rect x="2" y="3" width="20" height="18" rx="2"/><path d="M7 3v18M17 3v18M2 9h5m10 0h5M2 15h5m10 0h5M7 12h10"/>
@@ -98,6 +109,7 @@ const AnimateFXTemplate = (() => {
                 </div>
 
                 <section id="timeline">
+                <div id="advanced-tools" hidden>
                 <div id="layer-tools" class="sound-tools">
                     <button type="button" id="layer-add">+ Слой</button>
                     <button type="button" id="layer-copy">Дублировать слой</button>
@@ -121,7 +133,7 @@ const AnimateFXTemplate = (() => {
                     </select>
                     <button type="button" id="sound-undo" title="Отменить монтаж звука">↶</button>
                     <button type="button" id="sound-redo" title="Повторить монтаж звука">↷</button>
-                    <button type="button" id="video-export">WebM</button>
+                </div>
                 </div>
                 <div class="frames-strip" id="frames-strip" tabindex="0" role="listbox"
                      aria-label="Кадры" aria-orientation="horizontal">
@@ -137,13 +149,13 @@ const AnimateFXTemplate = (() => {
         <!-- Правая колонка: информация -->
         <div class="col">
             <div class="info-panel">
-                <slot name="information"></slot>
-                <p id="load-status" role="status" hidden></p>
-                <div id="frame-errors"></div>
                 <p id="draft-status" role="status"></p>
                 <p id="draft-warning" role="status"></p>
                 <button type="button" class="btn btn-secondary" id="draft-retry" hidden>Повторить сохранение</button>
                 <button type="button" class="btn btn-secondary" id="draft-fetch" hidden>Загрузить недостающие кадры</button>
+                <slot name="information"></slot>
+                <p id="load-status" role="status" hidden></p>
+                <div id="frame-errors"></div>
                 <dialog id="draft-picker" class="bg-dark text-white rounded border-secondary">
                     <h5>Восстановить мульт?</h5>
                     <p>Новые черновики доступны только в новом редакторе. Старые копии сохранятся для отката.</p>
@@ -155,6 +167,7 @@ const AnimateFXTemplate = (() => {
                     <strong>Горячие клавиши</strong>
                     <strong>Рисование</strong>
                     <div><kbd>B</kbd> / <kbd>E</kbd> - карандаш / ластик</div>
+                    <div><kbd>G</kbd> - заливка</div>
                     <div><kbd>=</kbd> / <kbd>-</kbd> - толще / тоньше</div>
                     <div><kbd>X</kbd> - поменять цвета местами</div>
                     <div><kbd>P</kbd> / <kbd>Esc</kbd> - пипетка / выход из неё</div>
@@ -185,9 +198,15 @@ const AnimateFXTemplate = (() => {
 
 <!-- Модальное окно сохранения (тёмная тема) -->
 
+<dialog id="bg-dialog" aria-labelledby="bg-title">
+  <div class="pa-row"><strong id="bg-title">Цвет фона кадра</strong><button id="bg-cancel" type="button">Отмена</button></div>
+  <div id="bg-palette" class="pa-grid"></div>
+  <div class="pa-row"><label for="bg-color">Другой цвет</label><input id="bg-color" type="color"><button id="bg-apply" type="button">Применить</button></div>
+</dialog>
 <dialog id="pa" aria-label="Палитра">
   <div class="pa-row"><strong>Палитра</strong><button id="pa-close">Готово</button></div>
   <div class="pa-row"><button id="pa-line">Основной</button><button id="pa-swap" title="Поменять цвета местами">⇄</button><button id="pa-fill">Второй</button></div>
+  <label class="pa-row">Непрозрачность <input id="ink-opacity" type="range" min="1" max="100" value="100"><output id="ink-value">100%</output></label>
   <div class="pa-row"><button class="color-btn ink-color" data-color="#000000"></button><button id="pa-mix">Подобрать цвет</button><button id="pa-pick">Пипетка (P)</button></div>
   <section id="pa-picker" hidden>
     <select id="pa-mode" aria-label="Способ выбора"><option>Тон, насыщенность, яркость</option><option>RGB</option><option>Цветовой круг</option></select>
@@ -247,6 +266,9 @@ const AnimateFXTemplate = (() => {
                 <select id="file-extension" class="form-select bg-dark text-white border-secondary">
                 </select>
                 <small id="gif-hint" hidden>GIF сохраняет кадры вместе с фоном и может изменить цвета.
+                    Для дальнейшего редактирования сохраните также .ppaaaaa.</small>
+
+                <small id="webm-hint" hidden>WebM сохраняет видео со звуком, но без слоёв.
                     Для дальнейшего редактирования сохраните также .ppaaaaa.</small>
 
                 <!-- Фоновое сохранение (editor.js, sendCartoon): ход загрузки и ошибки -->
