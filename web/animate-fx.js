@@ -152,7 +152,7 @@ class AnimateFX extends HTMLElement {
         loadingMode:"complete", project:null, transport:null, draftContext:{owner:"local", project:"standalone"},
         appearance:{theme:"auto"}, palette:[], onionTint:null, defaultBackground:"#ffffff",
         limits:{maxFrames:5000, maxFps:30},
-        features:{importFile:true, exportFile:true, publish:true}
+        features:{importFile:true, exportFile:true, publish:true, requestImport:false, requestExport:false}
     };
     #engine;
     #ready = false;
@@ -200,7 +200,7 @@ class AnimateFX extends HTMLElement {
     get ready() { return this.#ready; }
     get version() { return AFX_EDITOR.version; }
     get formatVersion() { return PpaaaaaFormat.FORMAT_VERSION; }
-    get apiVersion() { return "1.10"; }
+    get apiVersion() { return "1.11"; }
     get loadingMode() { return this.#config.loadingMode; }
     set loadingMode(v) { this.#set("loadingMode", v, ["complete","progressive"].includes(v), true); }
     get editable() { return this.ready && this.#engine.editable; }
@@ -226,9 +226,14 @@ class AnimateFX extends HTMLElement {
     set transport(v) {
         this.#set("transport", v, v === null || ["begin","part","finish"].every(k => typeof v?.[k] === "function"), true);
     }
-    get draftContext() { return {...this.#config.draftContext}; }
+    get draftContext() { return structuredClone(this.#config.draftContext); }
     set draftContext(v) {
-        this.#set("draftContext", {...v}, [v?.owner,v?.project].every(s => typeof s === "string" && s.trim()), true);
+        const recovery = v?.recover;
+        this.#set("draftContext", {owner:v?.owner, project:v?.project,
+            ...(recovery ? {recover:{owner:recovery.owner,id:recovery.id,version:recovery.version}} : {})},
+            [v?.owner,v?.project].every(s => typeof s === "string" && s.trim()) &&
+            (!recovery || [recovery.owner,recovery.id,recovery.version].every(s =>
+                typeof s === "string" && s.trim() && s.length <= 512)), true);
     }
     get palette() { return this.#config.palette.slice(); }
     get defaultBackground() { return this.#config.defaultBackground; }
@@ -244,7 +249,7 @@ class AnimateFX extends HTMLElement {
     set appearance(v) { this.#set("appearance", v, ["auto","light","dark"].includes(v?.theme)); }
     get features() { return {...this.#config.features, publish:!!this.transport && this.#config.features.publish}; }
     set features(v) {
-        const flags = {importFile:true, exportFile:true, publish:true};
+        const flags = {importFile:true, exportFile:true, publish:true, requestImport:false, requestExport:false};
         this.#set("features", {...flags,...v}, v && typeof v === "object" && !Array.isArray(v) &&
             Object.entries(v).every(([k,b]) => Object.hasOwn(flags,k) && typeof b === "boolean"));
     }
@@ -270,6 +275,7 @@ class AnimateFX extends HTMLElement {
     async loadProject(source, options) { return this.#call("loadProject", source, options); }
     async importFile(file, options) { return this.#call("importFile", file, options); }
     async exportFile(options) { return this.#call("exportFile", options); }
+    async saveDraft() { return this.#call("saveDraft"); }
     async publish() { return this.#call("publish"); }
 }
 

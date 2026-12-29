@@ -248,7 +248,7 @@ const AnimateFXDraftStore = (() => {
     return {open, list, identity, load, save, migrate, remove, validateImage};
 })();
 
-function createDrafts({newCache, automatic, restored, recoverMissing, field, context, snapshot, restoreState, busy, blocked, dirty, stopDrawing, drawing, limits}) {
+function createDrafts({newCache, automatic, restored, recovered, recoverMissing, field, context, snapshot, restoreState, busy, blocked, dirty, stopDrawing, drawing, limits}) {
     const status = field("draft-status");
     const saving = "Сохранение...";
     const picker = field("draft-picker");
@@ -260,7 +260,7 @@ function createDrafts({newCache, automatic, restored, recoverMissing, field, con
     const warning = field("draft-warning");
     let previous, deferred, db, legacy, finished = false, recovering = false;
     let pending = Promise.resolve(), queued;
-    let session, timer, offered = false;
+    let session, timer, offered = false, navigationSnapshot;
 
     function localError() {
         status.textContent = "Не удалось сохранить в браузере. Проверьте свободное место и не закрывайте вкладку.";
@@ -287,8 +287,8 @@ function createDrafts({newCache, automatic, restored, recoverMissing, field, con
         const matches = saved => saved?.index === next.index && same(saved, next) &&
             JSON.stringify(saved.source) === JSON.stringify(next.source);
         if (matches(queued)) return;
-        if (!queued && matches(previous)) {
-            if (previous.row) confirmed(next);
+        if (!queued && previous?.row && matches(previous)) {
+            confirmed(next);
             return;
         }
         queued = next;
@@ -302,6 +302,48 @@ function createDrafts({newCache, automatic, restored, recoverMissing, field, con
         }).catch(localError).finally(() => {
             if (queued === next) queued = null;
         });
+    }
+
+    async function saveCurrent() {
+        if (!db || finished || blocked()) throw Error("DRAFT_UNAVAILABLE");
+        stopDrawing();
+        const next = snapshot();
+        checkpoint(true);
+        await pending;
+        const current = snapshot();
+        const matches = saved => saved?.index === next.index && same(saved, next) &&
+            JSON.stringify(saved.source) === JSON.stringify(next.source);
+        if (!previous?.row?.complete || !matches(previous) || !matches(current))
+            throw Error("DRAFT_UNAVAILABLE");
+        navigationSnapshot = next;
+        return {id:previous.row.id, version:previous.row.version};
+    }
+
+    async function recoverRegistration(signal) {
+        const requested = context.recover;
+        if (!requested || !db) return false;
+        const origin = requested.owner + "/" + project;
+        if (origin === scope) throw Error("DRAFT_UNAVAILABLE");
+        const items = await store.list(db, origin);
+        const item = items.find(row => row.verified && row.id === requested.id &&
+            row.version === requested.version && row.complete);
+        if (!item || dirty() || blocked()) throw Error("DRAFT_UNAVAILABLE");
+        busy(true);
+        let cache = newCache();
+        try {
+            const saved = await store.load(db, item, origin, limits(), signal, false, cache);
+            const row = await store.save(db, scope, saved, null, limits(), null, signal);
+            await restoreState(saved, signal, cache);
+            cache = null;
+            previous = {...snapshot(), row};
+            confirmed(previous);
+            recovered();
+            return true;
+        } finally {
+            cache?.close();
+            busy(false);
+            if (!signal.aborted) restored();
+        }
     }
 
     function partialNotice(next) {
@@ -471,7 +513,17 @@ function createDrafts({newCache, automatic, restored, recoverMissing, field, con
             if (!legacy) warning.textContent = "Старые черновики временно недоступны.";
             if (db && deferred && same(previous, snapshot())) await restore(deferred, false);
             else if (dirty()) checkpoint();
-            else if (!offered && !picker.open) await offer(signal);
+            else if (!offered && !picker.open) {
+                try {
+                    if (!await recoverRegistration(signal)) await offer(signal);
+                } catch {
+                    if (!signal.aborted) {
+                        localError();
+                        warning.textContent = "Не удалось перенести черновик. Проверьте гостевые черновики в том же браузере.";
+                        await offer(signal);
+                    }
+                }
+            }
             offered = true;
         } catch { if (!signal.aborted) localError(); }
     }
@@ -524,6 +576,12 @@ function createDrafts({newCache, automatic, restored, recoverMissing, field, con
             previous = null;
         });
     }
-    return {checkpoint, snapshot, same, published, beforeImport, connect, disconnect, resume,
+    return {checkpoint, snapshot, same, published, beforeImport, connect, disconnect, resume, saveCurrent,
+        get savedForNavigation() {
+            if (!navigationSnapshot || drawing()) return false;
+            const next = snapshot();
+            return same(navigationSnapshot, next) && navigationSnapshot.index === next.index &&
+                JSON.stringify(navigationSnapshot.source) === JSON.stringify(next.source);
+        },
         get complete() { return previous?.row?.complete === true; }};
 }

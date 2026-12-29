@@ -2547,7 +2547,7 @@ for (const id of ["modal-title", "modal-description", "modal-fps", "modal-tags"]
 
 // Предупреждение перед уходом
 function warn(e) {
-    if (formChanged || drawing) {
+    if ((formChanged || drawing) && !drafts.savedForNavigation) {
         e.preventDefault();
         e.returnValue = 'Вы уверены, что хотите выйти? Весь текущий прогресс будет удалён.';
         return e.returnValue;
@@ -2630,7 +2630,10 @@ async function normalizedFrames(width,height, images) {
     }
     return blobs;
 }
-importBtn?.addEventListener('click',()=>fileInput.click());
+importBtn?.addEventListener("click", () => {
+    if (config.features.requestImport) emit("file-request", {operation:"importFile"});
+    else if (config.features.importFile) fileInput.click();
+});
 fileInput?.addEventListener('change',async()=>{
     const file=fileInput.files[0]; fileInput.value='';
     if(!file || fileBusy || !initialized) return;
@@ -2640,6 +2643,10 @@ fileInput?.addEventListener('change',async()=>{
 });
 exportBtn.addEventListener("click", async () => {
     if (fileBusy || publication || !initialized || exportBtn.disabled) return;
+    if (config.features.requestExport) {
+        emit("file-request", {operation:"exportFile"});
+        return;
+    }
     exportBtn.disabled = true;
     saveError.classList.add("d-none");
     try {
@@ -2701,9 +2708,9 @@ function configure() {
     root.querySelector(".afx").dataset.bsTheme = theme === "auto"
         ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
     configurePalette();
-    importBtn.hidden = !config.features.importFile;
+    importBtn.hidden = !config.features.importFile && !config.features.requestImport;
     exportBtn.hidden = field("file-extension").hidden =
-        root.querySelector('label[for="file-extension"]').hidden = !config.features.exportFile;
+        root.querySelector('label[for="file-extension"]').hidden = !config.features.exportFile && !config.features.requestExport;
     confirmSave.hidden = !config.features.publish || !config.transport;
     field("modal-fps").max = config.limits.maxFps;
     if (initialized && !playing) drawOnionSkin();
@@ -3004,6 +3011,10 @@ function requireProject(operation) {
 
 const api = {
     connect, disconnect, configure, exportFile, publish, announce,
+    async saveDraft() {
+        requireProject("saveDraft");
+        return drafts.saveCurrent();
+    },
     initial:input => openProject(input, {}, false, true),
     importFile:(file, options) => openProject(file, options, true),
     loadProject:(source, options) => openProject(source, options, false),
@@ -3073,6 +3084,7 @@ drafts = createDrafts({
     newCache,
     recoverMissing, automatic:() => !!loader, restored:announce,
     field, context:config.draftContext, snapshot, restoreState, busy, stopDrawing,
+    recovered:() => emit("draft-recovered"),
     dirty:() => formChanged, blocked:() => fileBusy || !!publication,
     drawing:() => drawing, limits:() => config.limits
 });
