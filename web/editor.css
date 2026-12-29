@@ -525,3 +525,8 @@ canvas {
     background:var(--afx-toolbar-background,var(--bs-body-bg,#fff));
     flex-shrink:0;
 }
+#save-error { white-space: pre-line; }
+.modal-body .form-control[aria-invalid="true"] {
+    outline: 2px solid #ff6464;
+    outline-offset: 2px;
+}

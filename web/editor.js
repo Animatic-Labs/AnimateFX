@@ -1818,19 +1818,67 @@ saveBtn.addEventListener('click', async () => {
     if (playing) { stopPreview(); await loadCurrentFrame(); }
     stopDrawing();
     // прошлая ошибка сохранения не должна висеть при новой попытке
+    clearFieldErrors();
     saveError.classList.add("d-none");
     saveProgress.classList.add("d-none");
     dialog.showModal();
 });
 
+const publicationFields = [modalTitleInput, field("modal-tags"), field("modal-description")];
+let showingFieldErrors = false;
+
+function clearFieldErrors() {
+    showingFieldErrors = false;
+    for (const input of publicationFields) {
+        input.removeAttribute("aria-invalid");
+        input.removeAttribute("aria-describedby");
+    }
+}
+
+function validatePublicationFields(focus) {
+    clearFieldErrors();
+    const [title, tags, description] = publicationFields;
+    const messages = [];
+    function invalid(input, message) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", "save-error");
+        messages.push(message);
+    }
+    if (!title.value.trim()) invalid(title, "Введите название мульта");
+    if (title.value.trim().length > title.maxLength)
+        invalid(title, "Сократите название до 100 символов");
+    const values = readTags();
+    if (values.length > 20) invalid(tags, "Оставьте не больше 20 тегов");
+    if (values.some(tag => tag.length > 30))
+        invalid(tags, "Сократите каждый тег до 30 символов");
+    if (values.some(tag => !tag.trim())) invalid(tags, "Удалите пустые теги");
+    if (description.value.trim().length > description.maxLength)
+        invalid(description, "Сократите описание до 1000 символов");
+    saveError.classList.add("d-none");
+    if (!messages.length) return true;
+    showingFieldErrors = true;
+    failSave(messages.join("\n"));
+    if (focus) publicationFields.find(input => input.hasAttribute("aria-invalid")).focus();
+    return false;
+}
+
+for (const input of publicationFields) input.addEventListener("input", () => {
+    if (showingFieldErrors) validatePublicationFields(false);
+});
+
 confirmSave.addEventListener("click", () => {
     if (fileBusy || !initialized || publication) return;
-    saveError.classList.add("d-none");
+    if (!validatePublicationFields(true)) return;
     api.publish().then(() => dialog.close()).catch(error => {
         if (error.name !== "AbortError")
-            failSave(error.publicMessage || (error.code === "SOURCE_CHANGED"
-                ? "Не удалось опубликовать мульт. Сравните правки с новой версией в другой вкладке."
-                : "Не удалось опубликовать мульт. Проверьте статус записи и черновика перед повтором."));
+            failSave(error.publicMessage || ({
+                SOURCE_CHANGED: "Исходный мульт изменился. Сравните правки с новой версией в другой вкладке.",
+                LIMIT_EXCEEDED: "Превышен лимит размера мульта или количества кадров.",
+                FRAME_LOAD_FAILED: "Не удалось подготовить кадры. Проверьте, все ли кадры загружены.",
+                ACCESS_DENIED: "Нет прав на публикацию мульта.",
+                FEATURE_DISABLED: "Публикация недоступна в этом редакторе.",
+                BUSY: "Дождитесь окончания текущей операции."
+            }[error.code] || "Не удалось опубликовать мульт. Проверьте статус записи и черновика перед повтором."));
     });
 });
 
@@ -2647,8 +2695,8 @@ exportBtn.addEventListener("click", async () => {
         emit("file-request", {operation:"exportFile"});
         return;
     }
+    if (!validatePublicationFields(true)) return;
     exportBtn.disabled = true;
-    saveError.classList.add("d-none");
     try {
         const extension = field("file-extension").value;
         const title = metadata().title;
