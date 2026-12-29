@@ -42,8 +42,8 @@ const AnimateFXTemplate = (() => {
                     </div>
 
                     <div class="tool-group">
-                        <button type="button" class="tool-btn" id="import-file" title="Открыть файл .ppaaaaa или .gif" aria-label="Открыть файл .ppaaaaa или .gif"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V5H10L12 7H20V11M3 19L6 11H22L19 19Z"/></svg></button>
-                        <input type="file" id="cartoon-file" accept=".ppaaaaa,.gif" hidden>
+                        <button type="button" class="tool-btn" id="import-file" title="Открыть файл .ppaaaaa, .gif или .webm" aria-label="Открыть файл .ppaaaaa, .gif или .webm"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V5H10L12 7H20V11M3 19L6 11H22L19 19Z"/></svg></button>
+                        <input type="file" id="cartoon-file" accept=".ppaaaaa,.gif,.webm" hidden>
                     </div>
 
                     <!-- Инструменты рисования -->
@@ -125,7 +125,6 @@ const AnimateFXTemplate = (() => {
                     </select>
                     <button type="button" id="sound-undo" title="Отменить монтаж звука">↶</button>
                     <button type="button" id="sound-redo" title="Повторить монтаж звука">↷</button>
-                    <button type="button" id="video-export">WebM</button>
                 </div>
                 </div>
                 <div class="frames-strip" id="frames-strip" tabindex="0" role="listbox"
@@ -257,6 +256,9 @@ const AnimateFXTemplate = (() => {
                 <select id="file-extension" class="form-select bg-dark text-white border-secondary">
                 </select>
                 <small id="gif-hint" hidden>GIF сохраняет кадры вместе с фоном и может изменить цвета.
+                    Для дальнейшего редактирования сохраните также .ppaaaaa.</small>
+
+                <small id="webm-hint" hidden>WebM сохраняет видео со звуком, но без слоёв.
                     Для дальнейшего редактирования сохраните также .ppaaaaa.</small>
 
                 <!-- Фоновое сохранение (editor.js, sendCartoon): ход загрузки и ошибки -->

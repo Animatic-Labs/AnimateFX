@@ -2295,7 +2295,7 @@ async function addSound(file,at) {
 }
 // Finite WebM with one VP8 track and an optional Opus track. Timestamps are
 // derived from frame/sample indices, independent of browser timer throttling.
-async function encodeWebM(canvas,frames,meta,audio,duration,progress) {
+async function encodeWebM(canvas,frames,meta,audio,duration) {
     const bytes=(...values)=>new Uint8Array(values);
     const uint=n=>{
         const values=[n&255];
@@ -2354,7 +2354,6 @@ async function encodeWebM(canvas,frames,meta,audio,duration,progress) {
             try { video.encode(frame,{keyFrame:i%(meta.fps*2)===0}); }
             finally { frame.close(); }
             if (video.encodeQueueSize>=4) await video.flush();
-            progress(i/count*(audio?.length ? .75 : 1));
         }
         await video.flush();
         if (audio) {
@@ -2379,7 +2378,6 @@ async function encodeWebM(canvas,frames,meta,audio,duration,progress) {
                     sampleRate:48000,timestamp:Math.round(i*1e6/48000),data});
                 try { opus.encode(part); } finally { part.close(); }
                 if (opus.encodeQueueSize>=100) await opus.flush();
-                progress(.75+.25*i/samples);
             }
             await opus.flush();
             const head=privateData ?? bytes(79,112,117,115,72,101,97,100,1,2,56,1,128,187,0,0,0,0,0);
@@ -2411,34 +2409,28 @@ async function encodeWebM(canvas,frames,meta,audio,duration,progress) {
     return file;
 }
 
-field("video-export").onclick=async e=>{
-    const button=e.currentTarget;
-    if (playing || recording || fileBusy || !config.features.exportFile) return;
-    button.disabled=true;
+async function exportWebM(meta,frames,audioBuffers) {
     const player=new PpaaaaaFormat.SoundPlayer();
-    let stream;
+    let stream, recorder, canvas;
     try {
-        const {meta,images}=checkedSnapshot({title:metadata().title || "Мульт"});
         const {width,height,fps}=meta;
-        const canvas=document.createElement("canvas");
+        canvas=document.createElement("canvas");
         const scale=Math.min(1,1920/width,1080/height);
         canvas.width=Math.max(2,Math.round(width*scale/2)*2);
         canvas.height=Math.max(2,Math.round(height*scale/2)*2);
         const ctx=canvas.getContext("2d");
         ctx.scale(canvas.width/width,canvas.height/height);
-        const frames=await normalizedFrames(width,height,images);
+
         const seconds=frames.length/fps;
-        player.prepare(meta.sound,buffers,seconds);
+        player.prepare(meta.sound,audioBuffers,seconds);
         const audio=await player.buffer;
-        const duration=player.mode==="music" ? Math.max(seconds,audio.duration) : seconds;
+        const duration=player.mode==="music" && audio ? Math.max(seconds,audio.duration) : seconds;
         if (window.VideoEncoder && (!audio || window.AudioEncoder)) {
-            const file=await encodeWebM(canvas,frames,meta,audio,duration,value=>{
-                button.textContent=Math.floor(value*100)+"%";
-            });
-            PpaaaaaFormat.download(file,meta.title,".webm");
-            return;
+            return await encodeWebM(canvas,frames,meta,audio,duration);
         }
-        stream=canvas.captureStream(fps);
+        canvas.style.cssText="position:fixed;left:-10000px;top:0;pointer-events:none";
+        document.body.append(canvas);
+        stream=canvas.captureStream(0);
         let output;
         if (audio) {
             player.ctx=new AudioContext();
@@ -2446,7 +2438,7 @@ field("video-export").onclick=async e=>{
             output=player.ctx.createMediaStreamDestination();
             stream.addTrack(output.stream.getAudioTracks()[0]);
         }
-        const recorder=new MediaRecorder(stream,{mimeType:audio ? "video/webm;codecs=vp8,opus" : "video/webm;codecs=vp8"});
+        recorder=new MediaRecorder(stream,{mimeType:audio ? "video/webm;codecs=vp8,opus" : "video/webm;codecs=vp8"});
         const chunks=[];
         let size=0;
         recorder.ondataavailable=event=>{
@@ -2463,35 +2455,41 @@ field("video-export").onclick=async e=>{
             const bitmap=await createImageBitmap(frames[index]);
             ctx.fillStyle=meta.frame_backgrounds[index];
             ctx.fillRect(0,0,width,height);
-            if (!i) {
-                recorder.start(500);
-                await player.play(0,output);
-                started=performance.now();
-            }
             ctx.drawImage(bitmap,0,0);
             bitmap.close();
+            if (!i) {
+                await new Promise((resolve,reject)=>{
+                    const timer=setTimeout(()=>reject(Error("Не удалось начать запись WebM")),15000);
+                    recorder.onstart=()=>{clearTimeout(timer); resolve();};
+                    recorder.onerror=e=>{clearTimeout(timer); failure=e.error; reject(failure);};
+                    try { recorder.start(500); }
+                    catch (error) { clearTimeout(timer); reject(error); }
+                });
+                await player.play(0,output);
+                started=performance.now();
+                // Trigger a paint after recording starts, even for one frame.
+                ctx.drawImage(canvas,0,0,width,height);
+            }
             stream.getVideoTracks()[0].requestFrame?.();
-            button.textContent=Math.floor(i*100/(duration*fps))+"%";
             await new Promise(resolve=>setTimeout(resolve,started+(i+1)*1000/fps-performance.now()));
         }
-        if (duration<.5) {
-            ctx.drawImage(canvas,0,0,width,height);
-            stream.getVideoTracks()[0].requestFrame?.();
-            await new Promise(resolve=>setTimeout(resolve,500));
-        }
+        // Record the final time boundary without adding half a second to short clips.
+        ctx.drawImage(canvas,0,0,width,height);
+        stream.getVideoTracks()[0].requestFrame?.();
+        await new Promise(resolve=>setTimeout(resolve,50));
         recorder.stop();
         await done;
         if (failure) throw failure;
         if (!size || size>PpaaaaaFormat.LIMITS.archive) throw Error("Проверьте размер видео");
-        PpaaaaaFormat.download(new Blob(chunks,{type:"video/webm"}),meta.title,".webm");
-    } catch (error) { alert("Не удалось создать видео. "+error.message); }
-    finally {
+        return new Blob(chunks,{type:"video/webm"});
+    } finally {
+        if (recorder && recorder.state!=="inactive") recorder.stop();
         stream?.getTracks().forEach(t=>t.stop());
+        canvas?.remove();
         player.close();
-        button.disabled=false;
-        button.textContent="WebM";
     }
-};
+}
+
 const recordButton=field("record");
 function releaseMic() {
     mic?.getTracks().forEach(t=>t.stop());
@@ -2575,6 +2573,7 @@ if (fileInput) {
         }
         picker.addEventListener("change", () => {
             field("gif-hint").hidden = picker.value !== ".gif";
+            field("webm-hint").hidden = picker.value !== ".webm";
         });
     }
 }
@@ -2653,7 +2652,7 @@ exportBtn.addEventListener("click", async () => {
         dialog.close();
     } catch (error) {
         failSave(error.code === "LIMIT_EXCEEDED"
-            ? "Мульт слишком большой для GIF. Скачайте проект .ppaaaaa."
+            ? "Мульт слишком большой для выбранного формата. Скачайте проект .ppaaaaa."
             : "Проверьте название, FPS и размер мульта.");
     } finally {
         exportBtn.disabled = fileBusy || !project.complete;
@@ -2702,7 +2701,6 @@ function configure() {
     root.querySelector(".afx").dataset.bsTheme = theme === "auto"
         ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
     configurePalette();
-    field("video-export").hidden = !config.features.exportFile;
     importBtn.hidden = !config.features.importFile;
     exportBtn.hidden = field("file-extension").hidden =
         root.querySelector('label[for="file-extension"]').hidden = !config.features.exportFile;
@@ -2859,10 +2857,13 @@ function checkedSnapshot(overrides = {}) {
 async function exportFile(options) {
     try {
         if (!config.features.exportFile) throw fault("FEATURE_DISABLED");
-        if (!["ppaaaaa","gif"].includes(options?.format ?? "ppaaaaa")) throw fault("UNSUPPORTED_FORMAT");
+        if (!["ppaaaaa","gif","webm"].includes(options?.format ?? "ppaaaaa")) throw fault("UNSUPPORTED_FORMAT");
         const {meta,images} = checkedSnapshot(options?.metadata);
+        const audioBuffers = buffers.slice();
         const blobs = await normalizedFrames(meta.width, meta.height, images);
-        const archive = options?.format === "gif"
+        const archive = options?.format === "webm"
+            ? await exportWebM(meta, blobs, audioBuffers)
+            : options?.format === "gif"
             ? await PpaaaaaFormat.exportGif(meta, blobs)
             : await PpaaaaaFormat.exportFile(meta, blobs, AFX_EDITOR);
         emit("export", {frameCount:images.length});

@@ -18,7 +18,7 @@ async () => {
     const root = first.shadowRoot;
     const btn = id => root.getElementById(id);
     assert(!document.getElementById("draw-canvas") && root.mode === "open", "shadow");
-    assert(first.apiVersion === "1.9" && first.formatVersion === "1.3", "version");
+    assert(first.apiVersion === "1.10" && first.formatVersion === "1.3", "version");
     btn("pa-open").click();
     btn("pa-new").click();
     const slider = btn("pa-slider");
