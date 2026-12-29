@@ -383,6 +383,8 @@ canvas {
     margin-inline:auto;
 }
 #timeline-toggle {display:none;}
+#advanced-toggle[aria-expanded=true] {background:var(--bs-secondary-bg);}
+#advanced-tools[hidden] {display:none;}
 :host(:fullscreen) #timeline-toggle {display:inline-flex; align-items:center;}
 :host(:fullscreen) .toolbar:has(#timeline-toggle[aria-expanded=false]) + #timeline {display:none;}
 :host(:fullscreen) #timeline {max-width:100%; max-height:45dvh; overflow:auto;}

@@ -1838,14 +1838,35 @@ updateLayout();
 const fullscreenButton = field("afx-fullscreen");
 fullscreenButton.addEventListener("click", toggleFullscreen);
 const timelineToggle = field("timeline-toggle");
+const advancedToggle = field("advanced-toggle");
+const advancedTools = field("advanced-tools");
+function showAdvancedTools(expanded) {
+    advancedTools.hidden = !expanded;
+    advancedToggle.setAttribute("aria-expanded", String(expanded));
+    if (expanded) renderLayers();
+}
+advancedToggle.onclick = () => {
+    const expanded = advancedTools.hidden;
+    if (expanded && fullView()) {
+        timelineToggle.setAttribute("aria-expanded", "true");
+    }
+    showAdvancedTools(expanded);
+    if (expanded && fullView()) {
+        renderWindow(project.index);
+        drawSound();
+    }
+};
 timelineToggle.onclick = () => {
-    timelineToggle.setAttribute("aria-expanded", String(timelineToggle.getAttribute("aria-expanded") !== "true"));
+    const expanded = timelineToggle.getAttribute("aria-expanded") !== "true";
+    timelineToggle.setAttribute("aria-expanded", String(expanded));
+    if (!expanded) showAdvancedTools(false);
     renderWindow(project.index);
     drawSound();
 };
 function updateFullscreen() {
     resetView();
     timelineToggle.setAttribute("aria-expanded", "false");
+    if (fullView()) showAdvancedTools(false);
     if (initialized) drawSound();
     const active = document.fullscreenElement === host;
     fullscreenButton.hidden = !document.fullscreenEnabled;

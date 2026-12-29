@@ -21,7 +21,36 @@ class TestAssets(SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+def check_advanced_tools(page):
+    toggle = page.locator("#advanced-toggle")
+    tools = page.locator("#advanced-tools")
+    frames = page.locator("#frames-strip")
+    assert not tools.is_visible()
+    assert toggle.get_attribute("aria-expanded") == "false"
+    assert frames.is_visible()
+    toggle.press("Enter")
+    assert tools.is_visible()
+    assert toggle.get_attribute("aria-expanded") == "true"
+    for selector in ("#layer-tools", "#layer-list", "#modal-fps"):
+        assert page.locator(selector).is_visible()
+    page.locator("#modal-fps").fill("12")
+    page.locator("#modal-fps").press("Tab")
+    page.set_viewport_size({"width": 420, "height": 800})
+    assert toggle.is_visible() and tools.is_visible()
+    assert frames.is_visible()
+    toggle.click()
+    assert not tools.is_visible() and frames.is_visible()
+    toggle.click()
+    assert page.locator("#modal-fps").input_value() == "12"
+    page.locator("#modal-fps").fill("10")
+    page.locator("#modal-fps").press("Tab")
+    toggle.click()
+    assert not tools.is_visible()
+    page.set_viewport_size({"width": 1280, "height": 720})
+
+
 def check_layers(page):
+    page.locator("#advanced-toggle").click()
     page.locator("#layer-add").click()
     page.wait_for_function(
         "editor.shadowRoot.querySelectorAll('.layer-row').length === 2"
@@ -140,6 +169,7 @@ def check(browser, url):
         return root.styleSheets.length === 3;
     }""")
     assert page.locator("#save-btn svg").is_visible()
+    check_advanced_tools(page)
     page.locator("#save-btn").click()
     assert page.locator("#saveModal").is_visible()
     page.locator("#modal-title").press("KeyF")
@@ -159,6 +189,15 @@ def check(browser, url):
     canvas.click()
     page.keyboard.press("f")
     page.wait_for_function("document.fullscreenElement === editor")
+    assert not page.locator("#frames-strip").is_visible()
+    page.locator("#advanced-toggle").click()
+    assert page.locator("#advanced-tools").is_visible()
+    assert page.locator("#frames-strip").is_visible()
+    page.locator("#advanced-toggle").click()
+    assert not page.locator("#advanced-tools").is_visible()
+    assert page.locator("#frames-strip").is_visible()
+    page.locator("#timeline-toggle").click()
+    assert not page.locator("#frames-strip").is_visible()
     box = canvas.bounding_box()
     page.mouse.move(box["x"]+box["width"]/2, box["y"]+box["height"]/2)
     page.mouse.down()
@@ -168,6 +207,8 @@ def check(browser, url):
         .getContext("2d").getImageData(1500,1000,1,1).data[3] > 0""")
     page.evaluate("document.exitFullscreen()")
     page.wait_for_function("!document.fullscreenElement")
+    assert page.locator("#frames-strip").is_visible()
+    assert not page.locator("#advanced-tools").is_visible()
     requests.clear()
     script = ROOT / "tests" / "browser_editor.js"
     page.evaluate(script.read_text(encoding="utf-8"))

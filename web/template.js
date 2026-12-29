@@ -85,6 +85,9 @@ const AnimateFXTemplate = (() => {
                         </svg>
                     </button>
                     <button id="pa-colors" class="tool-btn" type="button" aria-label="Поменять цвета местами (X)"><i></i><i></i></button>
+                    <button type="button" class="tool-btn" id="advanced-toggle" aria-expanded="false" aria-controls="advanced-tools" title="Дополнительные инструменты">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 5H8M12 5H21M3 12H14M18 12H21M3 19H6M10 19H21"/><circle cx="10" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="19" r="2"/></svg>
+                    </button>
                     <button type="button" class="tool-btn" id="timeline-toggle" aria-expanded="false" aria-controls="timeline" title="Кадры и звук" aria-label="Кадры и звук">
                         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                             <rect x="2" y="3" width="20" height="18" rx="2"/><path d="M7 3v18M17 3v18M2 9h5m10 0h5M2 15h5m10 0h5M7 12h10"/>
@@ -98,6 +101,7 @@ const AnimateFXTemplate = (() => {
                 </div>
 
                 <section id="timeline">
+                <div id="advanced-tools" hidden>
                 <div id="layer-tools" class="sound-tools">
                     <button type="button" id="layer-add">+ Слой</button>
                     <button type="button" id="layer-copy">Дублировать слой</button>
@@ -122,6 +126,7 @@ const AnimateFXTemplate = (() => {
                     <button type="button" id="sound-undo" title="Отменить монтаж звука">↶</button>
                     <button type="button" id="sound-redo" title="Повторить монтаж звука">↷</button>
                     <button type="button" id="video-export">WebM</button>
+                </div>
                 </div>
                 <div class="frames-strip" id="frames-strip" tabindex="0" role="listbox"
                      aria-label="Кадры" aria-orientation="horizontal">
