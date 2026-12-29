@@ -54,8 +54,8 @@ const AnimateFXTemplate = (() => {
                         <button type="button" class="tool-btn" id="eraser-tool" title="Ластик">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 20L3 15L15 3L21 9L10 20H8ZM8 10L14 16M10 20H22"/></svg>
                         </button>
-                        <button type="button" class="tool-btn" id="bg-toggle" title="Фон холста: чёрный / белый">
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2A10 10 0 1 1 12 22A10 10 0 1 1 12 2ZM12 2V22M9 5V19M6 8V16"/></svg>
+                        <button type="button" class="tool-btn" id="bg-toggle" title="Цвет фона кадра" aria-label="Цвет фона кадра">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect id="bg-swatch" x="3" y="3" width="18" height="18" rx="4" fill="#ffffff"/></svg>
                         </button>
                     </div>
 
@@ -190,6 +190,11 @@ const AnimateFXTemplate = (() => {
 
 <!-- Модальное окно сохранения (тёмная тема) -->
 
+<dialog id="bg-dialog" aria-labelledby="bg-title">
+  <div class="pa-row"><strong id="bg-title">Цвет фона кадра</strong><button id="bg-cancel" type="button">Отмена</button></div>
+  <div id="bg-palette" class="pa-grid"></div>
+  <div class="pa-row"><label for="bg-color">Другой цвет</label><input id="bg-color" type="color"><button id="bg-apply" type="button">Применить</button></div>
+</dialog>
 <dialog id="pa" aria-label="Палитра">
   <div class="pa-row"><strong>Палитра</strong><button id="pa-close">Готово</button></div>
   <div class="pa-row"><button id="pa-line">Основной</button><button id="pa-swap" title="Поменять цвета местами">⇄</button><button id="pa-fill">Второй</button></div>

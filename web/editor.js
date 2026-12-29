@@ -1,5 +1,5 @@
 "use strict";
-const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.2.0"});
+const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.3.0"});
 
 // One closure per component.
 function createAnimateEditor(root, host, config, emit = () => {}) {
@@ -58,7 +58,10 @@ const WHITE = '#ffffff';
 
 // Цвет "чернил", который виден на данном фоне
 function contrastColor(bg) {
-    return bg === BLACK ? WHITE : BLACK;
+    const luminance = channels(bg).map(c => c / 255).map(c =>
+        c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return luminance[0]*0.2126 + luminance[1]*0.7152 + luminance[2]*0.0722 > 0.179
+        ? BLACK : WHITE;
 }
 
 function currentBg() {
@@ -75,6 +78,7 @@ function applyBackground() {
     const ink = contrastColor(bg);
     const oldInk = inkBtn.dataset.color;
     workspace.style.setProperty('--canvas-bg', bg);
+    field('bg-swatch').style.fill = bg;
     inkBtn.dataset.color = ink;
     inkBtn.style.background = ink;
     inkBtn.title = "Контрастные чернила для фона кадра · " + (ink === WHITE ? "белые" : "чёрные");
@@ -548,6 +552,7 @@ function bindSlot(slot, index, fresh = false) {
             node.dataset.index = index;
         }
         node.classList.toggle("current", selected && i === project.activeLayer);
+        node.style.backgroundColor = frame.background;
         const previous = bindings.get(node);
         if (previous?.frame === frame && previous.layer === i &&
             previous.generation === thumbGeneration && previous.failed === failed) return;
@@ -1232,7 +1237,7 @@ function choose(color, fill = secondary, reset = true) {
     if (reset && !pa("picker").hidden) startMixer();
 }
 
-function grid(container, values) {
+function grid(container, values, onSelect = null) {
     container.replaceChildren();
     for (const c of values) {
         const btn = document.createElement("button");
@@ -1242,12 +1247,14 @@ function grid(container, values) {
         paintButton(btn, c);
         if (container === field("palette")) enableReorder(btn);
         btn.onclick = () => {
-            if (editing && container === field("palette")) startMixer(c);
+            if (onSelect) onSelect(c);
+            else if (editing && container === field("palette")) startMixer(c);
             else choose(c);
         };
         btn.oncontextmenu = e => {
             e.preventDefault();
-            if (!editing) choose(c, true);
+            if (onSelect) onSelect(c);
+            else if (!editing) choose(c, true);
         };
         container.append(btn);
     }
@@ -1776,18 +1783,33 @@ function sampleCanvas(e) {
 }
 
 
-// Переключение фона текущего кадра чёрный <-> белый. Остальные кадры не
-// меняются; чернила кадра перекрашиваются вместе с фоном (чёрное на белом
-// становится белым на чёрном).
-bgToggleBtn.addEventListener('click', async () => {
-    if (playing || fileBusy || !initialized) return;
+// Use the drawing palette without altering the selected brush colours.
+const bgDialog = field("bg-dialog");
+const bgColor = field("bg-color");
+function selectBackground(color) {
+    bgColor.value = color;
+    for (const button of field("bg-palette").children)
+        button.setAttribute("aria-pressed", button.dataset.color === color);
+}
+bgColor.addEventListener("input", () => selectBackground(bgColor.value));
+bgToggleBtn.addEventListener("click", () => {
     if (!editable()) return;
     stopDrawing();
-    const oldBg = currentBg();
-    if (!project.layers) recolorInk(contrastColor(oldBg), oldBg);
-    saveCurrentFrame(contrastColor(oldBg));
-    await drawOnionSkin();
+    grid(field("bg-palette"), unique([BLACK, WHITE, ...colors]), selectBackground);
+    selectBackground(currentBg());
+    bgDialog.showModal();
 });
+field("bg-cancel").onclick = () => bgDialog.close();
+field("bg-apply").onclick = async () => {
+    const next = bgColor.value;
+    bgDialog.close();
+    if (!editable() || next === currentBg()) return;
+    const oldBg = currentBg();
+    if (!project.layers && [BLACK, WHITE].includes(oldBg) && [BLACK, WHITE].includes(next))
+        recolorInk(contrastColor(oldBg), contrastColor(next));
+    saveCurrentFrame(next);
+    await drawOnionSkin();
+};
 
 // ========== Сохранение ==========
 
@@ -2971,6 +2993,7 @@ function disconnect() {
     cache = newCache();
     drafts.disconnect();
     if (dialog.open) dialog.close();
+    if (bgDialog.open) bgDialog.close();
 }
 
 function requireProject(operation) {
@@ -3029,7 +3052,7 @@ async function recoverMissing(signal) {
         signal.throwIfAborted();
         if (!matches()) throw fault("SOURCE_CHANGED");
         const {image,background} = await source.getFrame(frame.image.missing, signal);
-        if (!["#000000","#ffffff"].includes(background)) throw fault("FRAME_LOAD_FAILED");
+        if (!PpaaaaaFormat.isBackground(background)) throw fault("FRAME_LOAD_FAILED");
         await AnimateFXDraftStore.validateImage(image, meta, bitmap => {
             signal.throwIfAborted();
             if (!matches()) throw fault("SOURCE_CHANGED");

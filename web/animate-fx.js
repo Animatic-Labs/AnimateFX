@@ -16,7 +16,7 @@ const AnimateFXData = (() => {
     async function validate(frame, meta, accept) {
         const image = frame?.image;
         if (!(image instanceof Blob) || image.type !== "image/png" ||
-            !["#000000","#ffffff"].includes(frame.background)) throw fault("FRAME_LOAD_FAILED");
+            !PpaaaaaFormat.isBackground(frame.background)) throw fault("FRAME_LOAD_FAILED");
         if (image.size > PpaaaaaFormat.LIMITS.frame) throw fault("LIMIT_EXCEEDED");
         const header = new DataView(await image.slice(0,24).arrayBuffer());
         if (image.size < 45 || header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
@@ -200,7 +200,7 @@ class AnimateFX extends HTMLElement {
     get ready() { return this.#ready; }
     get version() { return AFX_EDITOR.version; }
     get formatVersion() { return PpaaaaaFormat.FORMAT_VERSION; }
-    get apiVersion() { return "1.8"; }
+    get apiVersion() { return "1.9"; }
     get loadingMode() { return this.#config.loadingMode; }
     set loadingMode(v) { this.#set("loadingMode", v, ["complete","progressive"].includes(v), true); }
     get editable() { return this.ready && this.#engine.editable; }
@@ -233,7 +233,7 @@ class AnimateFX extends HTMLElement {
     get palette() { return this.#config.palette.slice(); }
     get defaultBackground() { return this.#config.defaultBackground; }
     set defaultBackground(v) {
-        this.#set("defaultBackground", v, ["#000000","#ffffff"].includes(v));
+        this.#set("defaultBackground", v, PpaaaaaFormat.isBackground(v));
     }
     set palette(v) {
         this.#set("palette", v, Array.isArray(v) && v.every(c => typeof c === "string" && /^#[\da-f]{6}$/i.test(c)));

@@ -414,33 +414,33 @@ canvas {
 #palette.editing .color-btn {touch-action:none;cursor:grab;}
 #palette .drop-target {outline:3px dashed var(--bs-body-color);outline-offset:-5px;}
 #pa #pa-new {border:1px dashed currentColor;font-size:23px;line-height:1;}
-.afx #pa {
+.afx :is(#pa,#bg-dialog) {
     background:var(--bs-tertiary-bg); color:var(--bs-body-color);
     border:1px solid var(--bs-border-color); border-radius:16px;
     width:min(380px,96vw); max-width:96vw; padding:14px;
     max-height:94dvh; box-shadow:0 12px 50px #0005;
 }
-#pa :is(button,input,select) {
+:is(#pa,#bg-dialog) :is(button,input,select) {
     background:var(--bs-body-bg); color:inherit; border:1px solid var(--bs-border-color);
     border-radius:7px; min-height:38px; min-width:0; font-size:14px;
 }
 #pa button:not(:disabled):hover {border-color:var(--afx-accent-color,#0d6efd);}
 #pa button:disabled {opacity:.55;}
-#pa .pa-row,#pa-rgb label {
+:is(#pa,#bg-dialog) .pa-row,#pa-rgb label {
     display:flex; align-items:center; gap:6px; margin-block:8px;
     justify-content:space-between; flex-wrap:wrap;
 }
-#pa .pa-row > :is(button,input) {flex:1 1 auto;padding-inline:7px;}
+:is(#pa,#bg-dialog) .pa-row > :is(button,input) {flex:1 1 auto;padding-inline:7px;}
 #pa .pa-row > :is(#pa-close,#pa-swap,.ink-color) {flex:none;min-width:40px;}
 #pa :is(#pa-line,#pa-fill) {min-height:48px;font-weight:bold;}
-#pa [aria-pressed=true],#pa .active {
+:is(#pa,#bg-dialog) [aria-pressed=true],#pa .active {
     outline:2px solid var(--afx-accent-color,#408cff); outline-offset:1px;
 }
-#pa .pa-grid {
+:is(#pa,#bg-dialog) .pa-grid {
     display:grid; grid-template-columns:repeat(6,1fr); gap:5px;
     max-height:278px; overflow:auto; padding:4px;
 }
-#pa .pa-grid button {width:100%;height:40px;font-weight:bold;}
+:is(#pa,#bg-dialog) .pa-grid button {width:100%;height:40px;font-weight:bold;}
 #pa select,#pa-slider {width:100%;padding-inline:6px;}
 #pa input {padding:4px;width:9ch;}
 #pa-rgb input[type=range] {flex:1;}
@@ -492,7 +492,7 @@ canvas {
 .frame-slot {height:auto;}
 .frame-thumb {
     margin-bottom:4px;
-    background:repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 0 0 / 10px 10px;
+    background-color: var(--canvas-bg, #fff);
 }
 .frame-slot span {pointer-events:none;}
 #view-scale {display:none;}
