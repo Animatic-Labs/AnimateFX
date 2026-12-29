@@ -938,6 +938,58 @@ function releaseSpace(e) {
     if (e.type === "blur" || e.code === "Space") spaceHeld = false;
 }
 
+const fillTool = field("fill-tool");
+const tolerance = field("fill-tolerance");
+const opacity = field("ink-opacity");
+tolerance.oninput = () => field("fill-value").value = tolerance.value;
+opacity.oninput = () => field("ink-value").value = opacity.value + "%";
+
+function fillRegion(image, x, y, rgba, limit) {
+    const {width, height, data} = image;
+    if (x < 0 || y < 0 || x >= width || y >= height) return false;
+    const seed = y * width + x;
+    const [r,g,b,a] = data.subarray(seed * 4, seed * 4 + 4);
+    const seen = new Uint8Array(width * height);
+    const queue = new Uint32Array(width * height);
+    let count = 0, changed = false;
+
+    function visit(pixel) {
+        if (seen[pixel]) return;
+        seen[pixel] = 1;
+        const i = pixel * 4;
+        const alpha = data[i + 3];
+        // Compare premultiplied colours so transparent RGB does not block a fill.
+        if (Math.abs(alpha - a) <= limit &&
+            Math.abs(data[i] * alpha - r * a) <= limit * 255 &&
+            Math.abs(data[i+1] * alpha - g * a) <= limit * 255 &&
+            Math.abs(data[i+2] * alpha - b * a) <= limit * 255) {
+            queue[count++] = pixel;
+            for (let c = 0; c < 4; c++) {
+                if (data[i+c] !== rgba[c]) changed = true;
+                data[i+c] = rgba[c];
+            }
+        } else if (!a && alpha < 255) {
+            // Paint behind a translucent contour without crossing it.
+            const under = rgba[3] * (1 - alpha / 255);
+            for (let c = 0; c < 3; c++) {
+                data[i+c] = (data[i+c] * alpha + rgba[c] * under) / (alpha + under);
+            }
+            data[i+3] = alpha + under;
+        }
+    }
+
+    visit(seed);
+    for (let head = 0; head < count; head++) {
+        const p = queue[head];
+        const column = p % width;
+        if (column) visit(p - 1);
+        if (column + 1 < width) visit(p + 1);
+        if (p >= width) visit(p - width);
+        if (p + width < seen.length) visit(p + width);
+    }
+    return changed;
+}
+
 function startDrawing(e) {
     if (e.button !== 0) return;
     drawCanvas.focus({preventScroll:true});
@@ -945,14 +997,28 @@ function startDrawing(e) {
     if (sampling) return sampleCanvas(e);
     const layer = stack()[project.activeLayer];
     if (layer.locked || !layer.visible) return;
-    drawing = true;
     cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
     const coords = getCanvasCoords(e);
+    if (currentTool === "fill") {
+        const ctx = ink();
+        const {width, height} = ctx.canvas;
+        const image = ctx.getImageData(0, 0, width, height);
+        const color = [...channels(currentColor), Math.round(255 * opacity.value / 100)];
+        if (fillRegion(image, Math.floor(coords.x), Math.floor(coords.y),
+            color, Number(tolerance.value))) {
+            ctx.putImageData(image, 0, 0);
+            saveCurrentFrame();
+            loader?.pump();
+        }
+        return;
+    }
+    drawing = true;
     if (currentTool === 'eraser') {
         ink().globalCompositeOperation = 'destination-out';
     } else {
         ink().globalCompositeOperation = 'source-over';
         ink().strokeStyle = currentColor;
+        ink().globalAlpha = opacity.value / 100;
     }
     ink().lineWidth = brushSize;
     ink().lineCap = 'round';
@@ -974,6 +1040,7 @@ function stopDrawing() {
     if (drawing) {
         drawing = false;
         ink().closePath();
+        ink().globalAlpha = 1;
         ink().globalCompositeOperation = 'source-over';
         saveCurrentFrame();
         loader?.pump();
@@ -1164,16 +1231,18 @@ eraserTool.addEventListener('click', () => {
     updateToolUI();
 });
 
+fillTool.onclick = () => {
+    if (sampling) toggleSample();
+    currentTool = "fill";
+    updateToolUI();
+};
+
 function updateToolUI() {
-    // Убираем active у обеих кнопок
-    pencilTool.classList.remove('active');
-    eraserTool.classList.remove('active');
-    // Добавляем active к выбранному инструменту
-    if (currentTool === 'pencil') {
-        pencilTool.classList.add('active');
-    } else {
-        eraserTool.classList.add('active');
-    }
+    pencilTool.classList.toggle("active", currentTool === "pencil");
+    eraserTool.classList.toggle("active", currentTool === "eraser");
+    fillTool.classList.toggle("active", currentTool === "fill");
+    drawCanvas.style.cursor = sampling || currentTool === "fill" ? "crosshair" : "";
+    if (lastMouseCoords) drawCursor(lastMouseCoords.x, lastMouseCoords.y);
 }
 
 sizeBtns.forEach(btn => {
@@ -1768,7 +1837,7 @@ function toggleSample() {
     sampling = !sampling;
     pa("open").classList.toggle("sampling", sampling);
     pa("open").title = sampling ? "Пипетка (Esc - отмена)" : "Палитра";
-    drawCanvas.style.cursor = sampling ? "crosshair" : "";
+    updateToolUI();
     paletteDialog.close();
     drawCanvas.focus();
 }
@@ -2046,6 +2115,12 @@ function handleShortcut(e) {
         pasteFrame();
     }
 
+    if (e.code === "KeyG") {
+        e.preventDefault();
+        fillTool.click();
+        return;
+    }
+
     // Клавиша B (карандаш)
     if (e.code === 'KeyB') {
         e.preventDefault();
@@ -2136,7 +2211,7 @@ let lastMouseCoords = null; // последние координаты мыши 
 
 function drawCursor(x, y) {
     cursorCtx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
-    if (x === undefined || y === undefined) return;
+    if (currentTool === "fill" || x === undefined || y === undefined) return;
 
     const radius = brushSize / 2;
 

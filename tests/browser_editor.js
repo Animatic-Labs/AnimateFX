@@ -239,6 +239,28 @@ async () => {
     assert(empty.shadowRoot.querySelector(".ink-color").dataset.color === "#ffffff", "black background");
     empty.remove();
 
+    {
+        const bucket = await mount(document.createElement("animate-fx"));
+        const control = id => bucket.shadowRoot.getElementById(id);
+        const area = control("draw-canvas");
+        const ctx = area.getContext("2d");
+        ctx.lineWidth = 20;
+        ctx.strokeRect(300,300,800,800);
+        ctx.fillStyle = "#ff000080";
+        ctx.fillRect(600,310,1,780);
+        control("ink-opacity").value = 50;
+        control("fill-tolerance").value = 0;
+        area.dispatchEvent(new KeyboardEvent("keydown",{code:"KeyG",bubbles:true}));
+        const rect = area.getBoundingClientRect();
+        area.dispatchEvent(new MouseEvent("mousedown",{
+            clientX:rect.left + rect.width / 6, clientY:rect.top + rect.height / 4
+        }));
+        const alpha = x => ctx.getImageData(x,500,1,1).data[3];
+        assert(alpha(500) === 128 && alpha(600) === 192, "fill opacity and edge");
+        assert(!alpha(700) && !alpha(1500), "fill respects borders");
+        bucket.remove();
+    }
+
     const failed = document.createElement("animate-fx");
     failed.draftContext = {owner:"test", project:"failed"};
     failed.project = {...source, async getFrame() { throw new Error("offline"); }};

@@ -54,6 +54,14 @@ const AnimateFXTemplate = (() => {
                         <button type="button" class="tool-btn" id="eraser-tool" title="Ластик">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 20L3 15L15 3L21 9L10 20H8ZM8 10L14 16M10 20H22"/></svg>
                         </button>
+                        <div class="bucket">
+                            <button type="button" class="tool-btn" id="fill-tool" title="Заливка (G)" aria-label="Заливка (G)">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 12L12 3L20 11L11 20Z M3 12H19 M5 2L12 9"/><path fill="currentColor" d="M20 15Q16 21 20 21Q24 21 20 15Z"/></svg>
+                            </button>
+                            <label>Допуск <output id="fill-value">16</output>
+                                <input id="fill-tolerance" type="range" min="0" max="255" value="16">
+                            </label>
+                        </div>
                         <button type="button" class="tool-btn" id="bg-toggle" title="Цвет фона кадра" aria-label="Цвет фона кадра">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect id="bg-swatch" x="3" y="3" width="18" height="18" rx="4" fill="#ffffff"/></svg>
                         </button>
@@ -159,6 +167,7 @@ const AnimateFXTemplate = (() => {
                     <strong>Горячие клавиши</strong>
                     <strong>Рисование</strong>
                     <div><kbd>B</kbd> / <kbd>E</kbd> - карандаш / ластик</div>
+                    <div><kbd>G</kbd> - заливка</div>
                     <div><kbd>=</kbd> / <kbd>-</kbd> - толще / тоньше</div>
                     <div><kbd>X</kbd> - поменять цвета местами</div>
                     <div><kbd>P</kbd> / <kbd>Esc</kbd> - пипетка / выход из неё</div>
@@ -197,6 +206,7 @@ const AnimateFXTemplate = (() => {
 <dialog id="pa" aria-label="Палитра">
   <div class="pa-row"><strong>Палитра</strong><button id="pa-close">Готово</button></div>
   <div class="pa-row"><button id="pa-line">Основной</button><button id="pa-swap" title="Поменять цвета местами">⇄</button><button id="pa-fill">Второй</button></div>
+  <label class="pa-row">Непрозрачность <input id="ink-opacity" type="range" min="1" max="100" value="100"><output id="ink-value">100%</output></label>
   <div class="pa-row"><button class="color-btn ink-color" data-color="#000000"></button><button id="pa-mix">Подобрать цвет</button><button id="pa-pick">Пипетка (P)</button></div>
   <section id="pa-picker" hidden>
     <select id="pa-mode" aria-label="Способ выбора"><option>Тон, насыщенность, яркость</option><option>RGB</option><option>Цветовой круг</option></select>

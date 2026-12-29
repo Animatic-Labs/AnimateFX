@@ -530,3 +530,21 @@ canvas {
     outline: 2px solid #ff6464;
     outline-offset: 2px;
 }
+
+.bucket {position:relative;}
+.bucket label {
+    display:none;
+    position:absolute;
+    bottom:100%;
+    left:50%;
+    transform:translateX(-50%);
+    z-index:20;
+    background:var(--afx-toolbar-background,var(--bs-body-bg,#fff));
+    padding:8px 12px;
+    border-radius:8px;
+    box-shadow:0 2px 12px #0003;
+    font-size:14px;
+}
+.bucket:is(:hover,:focus-within) label {display:block;}
+.bucket input {display:block;width:135px;}
+.bucket output {float:right;}
