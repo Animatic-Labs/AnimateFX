@@ -1,5 +1,22 @@
 "use strict";
 
+const AnimateFXFrameHashes = new WeakMap();
+const frameHash = blob => {
+    let pending = AnimateFXFrameHashes.get(blob);
+    if (!pending) {
+        pending = blob.arrayBuffer().then(buffer => {
+            let hash = 2166136261;
+            for (const value of new Uint8Array(buffer)) {
+                hash ^= value;
+                hash = Math.imul(hash, 16777619);
+            }
+            return hash >>> 0;
+        });
+        AnimateFXFrameHashes.set(blob, pending);
+    }
+    return pending;
+};
+
 // toBlob snapshots the pixels at call time. Only this promise receives the result.
 // No callback ever writes to the selected frame or back into the canvas.
 const AnimateFXFrames = {
@@ -28,11 +45,12 @@ const AnimateFXFrames = {
 
     // Compare bytes only on equal sizes. Never infer server provenance from a draft ID.
     async match(blob, candidates) {
-        let bytes;
+        const target = await frameHash(blob);
         for (const [other, index] of candidates) {
             if (other === blob) return index;
             if (other.size !== blob.size) continue;
-            bytes ??= new Uint8Array(await blob.arrayBuffer());
+            if (await frameHash(other) !== target) continue;
+            const bytes = new Uint8Array(await blob.arrayBuffer());
             const data = new Uint8Array(await other.arrayBuffer());
             if (bytes.every((value, i) => value === data[i])) return index;
         }
