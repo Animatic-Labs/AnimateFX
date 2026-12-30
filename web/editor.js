@@ -1,5 +1,5 @@
 "use strict";
-const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.3.0"});
+const AFX_EDITOR = Object.freeze({name: "Animate FX", version: "1.3.1"});
 
 // One closure per component.
 function createAnimateEditor(root, host, config, emit = () => {}) {

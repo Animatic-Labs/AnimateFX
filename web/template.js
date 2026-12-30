@@ -274,6 +274,7 @@ const AnimateFXTemplate = (() => {
                 <!-- Фоновое сохранение (editor.js, sendCartoon): ход загрузки и ошибки -->
                 <div id="save-progress" class="text-white-50 small mt-3 d-none" role="status"></div>
                 <div id="save-error" class="alert alert-danger mt-3 mb-0 d-none" role="alert"></div>
+                <slot name="publication-options"></slot>
             </div>
             <div class="modal-footer border-secondary">
                 <button type="button" class="btn btn-secondary" data-close>Отмена</button>
