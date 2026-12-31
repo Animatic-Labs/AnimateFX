@@ -68,6 +68,32 @@ test("different Blobs reuse identical bytes only, including after draft restore"
     assert.equal(await match(new Blob(["xyz"]), data), null);
 });
 
+test("match reuses candidate hashes across maps", async () => {
+    const {match} = vm.runInNewContext(scripts + "\nAnimateFXFrames", {
+        HTMLElement:class {}, customElements:{define(){}}, PpaaaaaFormat:codec, Blob
+    });
+    const reads = new Map();
+    class CountingBlob extends Blob {
+        constructor(parts, key) {
+            super(parts);
+            this.key = key;
+        }
+        async arrayBuffer() {
+            if (this.key) reads.set(this.key, (reads.get(this.key) || 0) + 1);
+            return super.arrayBuffer();
+        }
+    }
+    const data = new Map([
+        [new CountingBlob(["aaa"], "a"), 0],
+        [new CountingBlob(["aab"], "b"), 1],
+        [new CountingBlob(["aac"], "c"), 2],
+    ]);
+    for (const value of ["aaa", "aab", "aac", "aad"]) {
+        await match(new CountingBlob([value], "target"), data);
+    }
+    for (const key of ["a", "b", "c"]) assert.ok(reads.get(key) <= 2);
+});
+
 test("an interrupted begin or permanent part failure never reaches finish", async () => {
     for (const step of ["begin","part"]) {
         const calls = [];
